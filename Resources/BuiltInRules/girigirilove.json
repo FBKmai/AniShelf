@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "sourceID": "girigirilove",
+  "displayName": "giriGiriLove",
+  "revision": 2,
+  "adapterType": "macCMSJSON",
+  "baseURL": "https://ani.girigirilove.com",
+  "apiBaseURL": "https://m3u8.girigirilove.com",
+  "imageBaseURL": "https://ani.girigirilove.com",
+  "allowedHosts": ["ani.girigirilove.com", "m3u8.girigirilove.com"],
+  "enabled": true,
+  "priority": 10,
+  "searchEndpoint": {
+    "method": "GET",
+    "pathOrURL": "/api.php/Vod/get_list",
+    "queryTemplate": {"vod_name": "{query}", "offset": "0", "limit": "24"},
+    "listPath": "info.rows[*]",
+    "namePath": "vod_name",
+    "sourcePath": "vod_id",
+    "coverPath": "vod_pic"
+  },
+  "detailEndpoint": {
+    "method": "GET",
+    "pathOrURL": "/api.php/Vod/get_detail",
+    "queryTemplate": {"vod_id": "{id}"},
+    "listPath": "info",
+    "namePath": "vod_name",
+    "sourcePath": "vod_play_url",
+    "coverPath": "vod_pic"
+  },
+  "capabilities": ["search", "detail"]
+}

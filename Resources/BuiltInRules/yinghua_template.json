@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "sourceID": "yinghua_template",
+  "displayName": "樱花模板（待配置）",
+  "revision": 2,
+  "adapterType": "customTemplate",
+  "baseURL": "https://example.org",
+  "allowedHosts": ["example.org"],
+  "enabled": false,
+  "priority": 50,
+  "capabilities": []
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "sourceID": "lzizy",
+  "displayName": "量子资源",
+  "revision": 2,
+  "adapterType": "macCMSJSON",
+  "baseURL": "https://lzizy.net",
+  "allowedHosts": ["lzizy.net"],
+  "enabled": true,
+  "priority": 20,
+  "searchEndpoint": {
+    "method": "GET",
+    "pathOrURL": "/api.php/provide/vod/",
+    "queryTemplate": {"ac": "detail", "wd": "{query}", "pg": "{page}"},
+    "listPath": "list",
+    "namePath": "vod_name",
+    "sourcePath": "vod_id",
+    "coverPath": "vod_pic"
+  },
+  "detailEndpoint": {
+    "method": "GET",
+    "pathOrURL": "/api.php/provide/vod/",
+    "queryTemplate": {"ac": "detail", "ids": "{id}"},
+    "listPath": "list",
+    "namePath": "vod_name",
+    "sourcePath": "vod_play_url",
+    "coverPath": "vod_pic"
+  },
+  "capabilities": ["search", "detail"]
+}

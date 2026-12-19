@@ -1,0 +1,134 @@
+name: iOS unsigned
+# Push switch: set repository variable IOS_PUSH_DUO to 'true' to also queue Duo
+# on xcode-27; unset/any other value runs Compat only. Manual selection is independent.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        description: Build channel
+        required: true
+        default: Both
+        options: [Both, Duo, Compat]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # PR code runs only on the hosted Compat runner, never on the custom Duo pool.
+        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["Compat"]' || github.event_name == 'push' && (vars.IOS_PUSH_DUO == 'true' && '["Duo","Compat"]' || '["Compat"]') || inputs.channel == 'Compat' && '["Compat"]' || inputs.channel == 'Duo' && '["Duo"]' || '["Duo","Compat"]') }}
+    runs-on: ${{ matrix.channel == 'Duo' && 'xcode-27' || 'macos-26' }}
+    timeout-minutes: 50
+    env:
+      CHANNEL: ${{ matrix.channel }}
+      SCHEME: AniShelf-${{ matrix.channel }}
+      DUO_CONDITION: ${{ matrix.channel == 'Duo' && 'DUO_SDK' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Xcode and device SDK
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 -I -B - <<'PY'
+          import os, re, subprocess
+          def version(*cmd):
+              text = subprocess.check_output(cmd, text=True)
+              return tuple(map(int, re.search(r'(\d+)\.(\d+)', text).groups()))
+          duo = os.environ['CHANNEL'] == 'Duo'
+          if version('xcodebuild', '-version') < ((27, 1) if duo else (16, 0)):
+              raise SystemExit('Xcode below channel minimum')
+          if version('xcrun', '--sdk', 'iphoneos', '--show-sdk-version') < ((27, 1) if duo else (18, 0)):
+              raise SystemExit('iOS SDK below channel minimum')
+          PY
+      - name: Static checks and unit tests
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/check.py --channel "$CHANNEL"
+          python3 -I -B -m unittest discover -s tools/tests -v
+      - name: Generate shared schemes
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Test on an available iPhone (prefer Duo)
+        run: |
+          set -euo pipefail
+          UDID=$(python3 -I -B - <<'PY'
+          import json, os, re, subprocess
+          devices = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j']))['devices']
+          choices = []
+          for runtime, entries in devices.items():
+              match = re.search(r'\.iOS-(\d+)-(\d+)', runtime)
+              if not match:
+                  continue
+              version = tuple(map(int, match.groups()))
+              duo = os.environ['CHANNEL'] == 'Duo'
+              if version < ((27, 1) if duo else (18, 0)):
+                  continue
+              for device in entries:
+                  model = device.get('deviceTypeIdentifier', device['name'])
+                  if 'iPhone' in model:
+                      choices.append((duo and 'Duo' in model, version, device['udid']))
+          if not choices:
+              raise SystemExit('No compatible iPhone Simulator runtime installed')
+          print(max(choices)[-1])
+          PY
+          )
+          xcodebuild test -project AniShelf.xcodeproj -scheme "$SCHEME" -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            DUO_CONDITION="$DUO_CONDITION"
+      - name: Build arm64 device application and verify unsigned IPA
+        run: |
+          set -euo pipefail
+          DD="$RUNNER_TEMP/DerivedData"
+          xcodebuild build -project AniShelf.xcodeproj -scheme "$SCHEME" -configuration Release \
+            -destination 'generic/platform=iOS' -sdk iphoneos -derivedDataPath "$DD" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            DUO_CONDITION="$DUO_CONDITION"
+          APP="$DD/Build/Products/Release-iphoneos/AniShelf.app"
+          python3 -I -B tools/check.py --channel "$CHANNEL" --built-plist "$APP/Info.plist"
+          test "$(xcrun lipo -archs "$APP/AniShelf")" = arm64
+          test ! -e "$APP/_CodeSignature"
+          if codesign -dv "$APP" 2>/dev/null; then exit 1; fi
+          STAGE=$(mktemp -d "$RUNNER_TEMP/ipa.XXXXXX")
+          mkdir -p "$STAGE/Payload" "$RUNNER_TEMP/out"
+          ditto "$APP" "$STAGE/Payload/AniShelf.app"
+          IPA="AniShelf-$CHANNEL-Unsigned.ipa"
+          (cd "$STAGE" && /usr/bin/zip -qry "$RUNNER_TEMP/out/$IPA" Payload)
+          cd "$RUNNER_TEMP/out"
+          unzip -tq "$IPA"
+          python3 -I -B - "$IPA" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as package:
+              names = set(package.namelist())
+              root = 'Payload/AniShelf.app/'
+              if not {root+'Info.plist', root+'AniShelf', root+'Assets.car', root+'AnimeAliases.json'} <= names:
+                  raise SystemExit('Missing application files')
+              for rule in ('girigirilove', 'lzizy', 'cyfz', 'age', 'yinghua_template'):
+                  if not any(root + prefix + rule + '.json' in names for prefix in ('', 'BuiltInRules/')):
+                      raise SystemExit('Missing built-in rule: ' + rule)
+              if any(n != 'Payload/' and not n.startswith(root) or '..' in n.split('/') for n in names):
+                  raise SystemExit('Invalid IPA layout')
+              if not (package.getinfo(root+'AniShelf').external_attr >> 16) & 0o111:
+                  raise SystemExit('Missing executable permission')
+          PY
+          shasum -a 256 "$IPA" > "$IPA.sha256"
+          shasum -a 256 -c "$IPA.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AniShelf-${{ matrix.channel }}-Unsigned
+          path: |
+            ${{ runner.temp }}/out/*.ipa
+            ${{ runner.temp }}/out/*.sha256
+          if-no-files-found: error
+          retention-days: 14

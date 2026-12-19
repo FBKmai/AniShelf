@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "sourceID": "cyfz",
+  "displayName": "次元方舟",
+  "revision": 2,
+  "adapterType": "ajaxSuggest",
+  "baseURL": "https://www.cyfz.org",
+  "allowedHosts": ["www.cyfz.org"],
+  "enabled": false,
+  "priority": 30,
+  "searchEndpoint": {
+    "method": "GET",
+    "pathOrURL": "/index.php/ajax/suggest",
+    "queryTemplate": {"mid": "1", "wd": "{query}", "limit": "30"},
+    "listPath": "list[*]",
+    "namePath": "name",
+    "sourcePath": "id",
+    "coverPath": "pic"
+  },
+  "capabilities": ["search"]
+}

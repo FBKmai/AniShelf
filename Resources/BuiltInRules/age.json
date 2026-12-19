@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "sourceID": "age",
+  "displayName": "AGE 动漫",
+  "revision": 2,
+  "adapterType": "staticHTML",
+  "baseURL": "https://www.agedm.io",
+  "allowedHosts": ["www.agedm.io"],
+  "enabled": false,
+  "priority": 40,
+  "searchEndpoint": {
+    "method": "GET",
+    "pathOrURL": "/search",
+    "queryTemplate": {"query": "{query}", "page": "{page}"},
+    "listPath": ".result a",
+    "sourcePath": "href",
+    "namePath": "title"
+  },
+  "capabilities": ["search"]
+}

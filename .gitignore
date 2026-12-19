@@ -1,0 +1,28 @@
+# XcodeGen / Xcode
+*.xcodeproj/
+/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.xcresult/
+*.xcarchive/
+*.ipa
+*.dSYM/
+.DS_Store
+Thumbs.db
+
+# Local signing and secrets
+.env
+.env.*
+*.mobileprovision
+*.p12
+*.p8
+*.keychain-db
+Config/ExportOptions.plist
+
+# Python
+__pycache__/
+*.py[cod]
