@@ -12,11 +12,12 @@ struct DuoGeometryReaderView<Content: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
+            // This reader respects the container safe area. Both the proposed size and
+            // the division are local to it; don't inset the resulting panes a second time.
             content(DuoLayoutPolicy.resolve(
                 size: proxy.size,
                 isRegularWidth: horizontalSizeClass == .regular,
                 division: DuoDivisionReader.read(from: proxy),
-                safeAreaInsets: proxy.safeAreaInsets,
                 layoutDirection: layoutDirection
             ))
         }

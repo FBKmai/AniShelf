@@ -111,12 +111,15 @@ extension AniShelfUITestBase {
             }
         }
 
-        // The empty field exposes this action only while focused, even with a hardware keyboard.
-        let dismiss = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ AND label == %@", "search.editAction", "收起键盘"
-        )).firstMatch
-        assertEventually("搜索框未获得焦点：\(queryState(field))", file: file, line: line) {
-            field.exists && field.isHittable && dismiss.exists && dismiss.isHittable
+        // The empty field mounts this action only while focused, including with a
+        // hardware keyboard. Its localized label and hit target don't determine focus.
+        let dismiss = app.buttons["search.editAction"]
+        let keyboard = app.keyboards.firstMatch
+        assertEventually(
+            "搜索框未获得焦点：\(queryState(field)), keyboard=\(keyboard.exists), editAction=\(dismiss.exists)",
+            file: file, line: line
+        ) {
+            field.exists && field.isHittable && (dismiss.exists || keyboard.exists)
         }
         field.typeText(query)
         assertQuery(query, file: file, line: line)

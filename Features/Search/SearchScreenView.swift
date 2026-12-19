@@ -67,9 +67,10 @@ struct SearchScreenView: View {
         return HStack(spacing: 10) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 TextField("搜索番名或别名", text: $router.searchQuery)
-                    .accessibilityIdentifier("search.query")
                     .focused($editing)
+                    .accessibilityIdentifier("search.query")
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
@@ -77,23 +78,29 @@ struct SearchScreenView: View {
                         editing = false
                         if !model.isSearching { model.synchronizeQuery(force: true) }
                     }
-                // Reserve both action slots even when inactive so the field never shifts.
-                Button {
-                    if hasText { router.searchQuery = "" } else { editing = false }
-                } label: {
-                    Image(systemName: hasText ? "xmark.circle.fill" : "keyboard.chevron.compact.down")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 44)
-                }
-                .accessibilityIdentifier("search.editAction")
-                .accessibilityLabel(hasText ? "清空搜索" : "收起键盘")
-                .opacity(hasText || editing ? 1 : 0)
-                .disabled(!hasText && !editing)
-                .accessibilityHidden(!hasText && !editing)
+                    .frame(maxWidth: .infinity, minHeight: 36)
             }
-            .padding(.horizontal, 12)
+            .padding(.leading, 12)
+            .padding(.trailing, 44)
             .frame(minHeight: 44)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { editing = true })
+            // Keep the action outside the focus gesture and the field's layout.
+            .overlay(alignment: .trailing) {
+                if hasText || editing {
+                    Button {
+                        if hasText { router.searchQuery = "" } else { editing = false }
+                    } label: {
+                        Image(systemName: hasText ? "xmark.circle.fill" : "keyboard.chevron.compact.down")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier(hasText ? "search.clear" : "search.editAction")
+                    .accessibilityLabel(hasText ? "清空搜索" : "收起键盘")
+                }
+            }
             Button {
                 if model.isSearching { model.cancel() } else { model.synchronizeQuery(force: true) }
             } label: {

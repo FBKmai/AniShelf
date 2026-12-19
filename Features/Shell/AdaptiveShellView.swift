@@ -15,8 +15,14 @@ struct AdaptiveShellView<Root: View, Detail: View, Companion: View, Challenge: V
         DuoGeometryReaderView { metrics in
             let panes = ShellPanes(metrics)
             ZStack {
-                tabs(split: panes.secondary != nil)
-                    .modifier(ShellPane(rect: panes.primary))
+                if panes.secondary == nil && !metrics.division.isActive {
+                    // Let the system tab and navigation controllers lay out the full safe proposal.
+                    tabs(split: false)
+                } else {
+                    // An edge crease can leave just one usable, off-center pane.
+                    tabs(split: panes.secondary != nil)
+                        .modifier(ShellPane(rect: panes.primary))
+                }
                 if let secondary = panes.secondary {
                     NavigationStack {
                         if let route = router.navigationPath.last {
@@ -137,7 +143,7 @@ struct ShellPanes {
     }
 }
 
-/// Resize in place rather than reparenting the tab view, AV controller or verification page.
+/// Position content that must stay inside a specific physical pane.
 @MainActor
 private struct ShellPane: ViewModifier {
     @Environment(\.layoutDirection) private var direction
