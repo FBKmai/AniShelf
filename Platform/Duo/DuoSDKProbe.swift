@@ -9,7 +9,7 @@ enum DuoDivisionReader {
     static func read(from proxy: GeometryProxy) -> ActiveDivisionRegion {
         #if DUO_SDK
         if #available(iOS 27.1, *) {
-            for reserved in proxy.reservedRegions(kind: .division) where reserved.active {
+            for reserved in proxy.reservedRegions(kind: .division) {
                 let division = region(for: reserved.frame, in: proxy.size)
                 if division.isActive { return division }
             }
