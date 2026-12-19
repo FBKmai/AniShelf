@@ -8,7 +8,7 @@ final class DuoContinuityUITests: AniShelfUITestBase {
 
     @MainActor
     func testSearchPreservesQueryAcrossRotations() {
-        checkRotations(on: .search, query: "脑洞学生会")
+        checkRotations(on: .search, query: searchTerm)
     }
 
     @MainActor

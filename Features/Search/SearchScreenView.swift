@@ -65,6 +65,7 @@ struct SearchScreenView: View {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("搜索番名或别名", text: $model.searchQuery)
+                    .accessibilityIdentifier("search.query")
                     .focused($editing)
                     .autocorrectionDisabled()
                     .submitLabel(.search)

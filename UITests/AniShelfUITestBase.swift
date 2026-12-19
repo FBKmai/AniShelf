@@ -1,7 +1,11 @@
+import UIKit
 import XCTest
 
 class AniShelfUITestBase: XCTestCase {
     @MainActor private(set) lazy var app = XCUIApplication()
+
+    // Keep typeText independent of the simulator's installed input methods.
+    let searchTerm = "Seitokai"
 
     @MainActor
     override func setUp() async throws {
@@ -83,16 +87,17 @@ extension AniShelfUITestBase {
     }
 
     var queryField: XCUIElement {
-        let types = [XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.searchField.rawValue]
-        return app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", types)).firstMatch
+        app.textFields["search.query"]
     }
 
-    func enterQuery(_ query: String) {
+    func enterQuery(_ query: String, file: StaticString = #filePath, line: UInt = #line) {
         let field = queryField
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "搜索页未显示输入框")
+        assertEventually("搜索框未就绪", file: file, line: line) {
+            field.exists && field.isHittable
+        }
         field.tap()
         field.typeText(query)
-        assertQuery(query)
+        assertQuery(query, file: file, line: line)
     }
 
     func assertQuery(_ query: String, file: StaticString = #filePath, line: UInt = #line) {

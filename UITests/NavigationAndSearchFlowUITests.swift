@@ -16,7 +16,7 @@ final class NavigationAndSearchFlowUITests: AniShelfUITestBase {
     @MainActor
     func testSearchInputAndStatus() {
         open(.search)
-        enterQuery("脑洞学生会")
+        enterQuery(searchTerm)
 
         // A fast/offline source can finish before the progress indicator is sampled.
         let status = app.buttons.matching(NSPredicate(format: "label IN %@", ["停止", "重新搜索"])).firstMatch
