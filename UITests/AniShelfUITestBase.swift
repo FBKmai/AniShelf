@@ -96,24 +96,51 @@ extension AniShelfUITestBase {
             field.exists && field.isHittable
         }
         field.tap()
+
+        // A fresh simulator may host keyboard onboarding in the app or SpringBoard.
+        let labels = NSPredicate(format: "label IN %@", ["Continue", "继续", "繼續"])
+        for host in [app, XCUIApplication(bundleIdentifier: "com.apple.springboard")] {
+            let button = host.buttons.matching(labels).firstMatch
+            if button.waitForExistence(timeout: 1), button.isHittable {
+                button.tap()
+                assertEventually("键盘引导未关闭", file: file, line: line) {
+                    !button.exists && field.exists && field.isHittable
+                }
+                field.tap()
+                break
+            }
+        }
+
+        // The empty field exposes this action only while focused, even with a hardware keyboard.
+        let dismiss = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "search.editAction", "收起键盘"
+        )).firstMatch
+        assertEventually("搜索框未获得焦点：\(queryState(field))", file: file, line: line) {
+            field.exists && field.isHittable && dismiss.exists && dismiss.isHittable
+        }
         field.typeText(query)
         assertQuery(query, file: file, line: line)
     }
 
+    private func queryState(_ field: XCUIElement) -> String {
+        guard field.exists else { return "搜索框不存在" }
+        return "value=\(String(describing: field.value)), isHittable=\(field.isHittable)"
+    }
+
     func assertQuery(_ query: String, file: StaticString = #filePath, line: UInt = #line) {
-        assertEventually("搜索词未保留：\(query)", file: file, line: line) {
-            let field = self.queryField
-            return field.exists && field.isHittable && field.value as? String == query
+        let field = queryField
+        assertEventually("搜索词未保留：期望 \(query)，实际 \(queryState(field))", file: file, line: line) {
+            field.exists && field.isHittable && field.value as? String == query
         }
     }
 
     // Poll compound UI conditions synchronously on XCTest's main run loop.
     func assertEventually(
-        _ message: String, file: StaticString = #filePath, line: UInt = #line,
+        _ message: @autoclosure () -> String, file: StaticString = #filePath, line: UInt = #line,
         _ condition: @escaping @MainActor @Sendable () -> Bool
     ) {
         let predicate = NSPredicate { _, _ in MainActor.assumeIsolated { condition() } }
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 6), .completed, message, file: file, line: line)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 6), .completed, message(), file: file, line: line)
     }
 }

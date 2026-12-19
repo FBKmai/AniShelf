@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class DuoContinuityUITests: AniShelfUITestBase {
@@ -17,15 +18,13 @@ final class DuoContinuityUITests: AniShelfUITestBase {
         let original = device.orientation
         defer { device.orientation = original }
 
-        device.orientation = .portrait
-        waitForWindow(landscape: false)
+        rotateAndWait(for: .portrait)
         open(tab)
         if let query { enterQuery(query) }
 
         for _ in 1...3 {
-            for landscape in [true, false] {
-                device.orientation = landscape ? .landscapeLeft : .portrait
-                waitForWindow(landscape: landscape)
+            for target in [UIDeviceOrientation.landscapeLeft, .portrait] {
+                rotateAndWait(for: target)
                 // Only observe after rotation: tapping again would hide a reset to the library.
                 assertShowing(tab)
                 if let query { assertQuery(query) }
@@ -34,13 +33,13 @@ final class DuoContinuityUITests: AniShelfUITestBase {
     }
 
     @MainActor
-    private func waitForWindow(landscape: Bool) {
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
-        assertEventually(landscape ? "窗口未切换到横屏" : "窗口未切换到竖屏") {
+    private func rotateAndWait(for target: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = target
+        // A Duo window can stay nearly square in either device orientation.
+        assertEventually("设备未转到 \(target) 或前台窗口尚未就绪") {
+            guard XCUIDevice.shared.orientation == target, self.app.state == .runningForeground else { return false }
             let window = self.app.windows.firstMatch
-            guard window.exists else { return false }
-            let frame = window.frame
-            return !frame.isEmpty && (landscape ? frame.width > frame.height : frame.height > frame.width)
+            return window.exists && !window.frame.isEmpty
         }
     }
 }

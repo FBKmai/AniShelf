@@ -24,14 +24,6 @@ final class SearchViewModel {
         if text.isEmpty || !router.searchResults.isEmpty { submittedQuery = text }
     }
 
-    var searchQuery: String {
-        get { router.searchQuery }
-        set {
-            router.searchQuery = newValue
-            synchronizeQuery()
-        }
-    }
-
     var isSearching: Bool { queryID != nil }
     var groups: [AggregatedAnimeGroup] { router.searchResults }
     var selectedGroup: AggregatedAnimeGroup? {
@@ -66,13 +58,16 @@ final class SearchViewModel {
     }
 
     func synchronizeQuery(force: Bool = false) {
-        let text = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = router.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard force || text != submittedQuery else { return }
         submittedQuery = text
-        cancel()
-        wasCancelled = false
-        sourceStatuses.removeAll()
-        router.searchResults = []
+        // Superseding a request is not a user cancellation. Replace its ID directly
+        // so consecutive edits never toggle the UI through stopped/idle states.
+        cancelWorker()
+        queryID = text.isEmpty ? nil : UUID()
+        if wasCancelled { wasCancelled = false }
+        if !sourceStatuses.isEmpty { sourceStatuses.removeAll() }
+        if !router.searchResults.isEmpty { router.searchResults = [] }
         if case .aggregatedGroup(_)? = router.path(for: .search).last {
             router.setPath([], for: .search)
         }
@@ -81,11 +76,9 @@ final class SearchViewModel {
             preferredReference = nil
             router.selectedDownloadEpisodeIDs.removeAll()
         }
-        guard !text.isEmpty else { return }
+        guard let id = queryID else { return }
 
         // The coordinator debounces. Keep consuming while the compact stack covers the list.
-        let id = UUID()
-        queryID = id
         worker = Task { [weak self, search] in
             guard !Task.isCancelled else { return }
             let stream = await search.search(query: text, queryID: id)
@@ -116,11 +109,16 @@ final class SearchViewModel {
     }
 
     func cancel() {
-        guard let id = queryID else { return }
+        guard isSearching else { return }
+        cancelWorker()
         queryID = nil
         wasCancelled = true
-        worker?.cancel()
         sourceStatuses.removeAll { $0.state == .querying }
+    }
+
+    private func cancelWorker() {
+        guard let id = queryID else { return }
+        worker?.cancel()
         Task { [search] in await search.cancel(queryID: id) }
     }
 }

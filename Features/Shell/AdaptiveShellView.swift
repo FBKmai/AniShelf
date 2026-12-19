@@ -40,6 +40,9 @@ struct AdaptiveShellView<Root: View, Detail: View, Companion: View, Challenge: V
                 router.handleLayoutChange(mode)
             }
         }
+        // Keep the search pane's frame and center independent of keyboard animation.
+        // Other tabs and the challenge sheet retain their own keyboard avoidance.
+        .ignoresSafeArea(.keyboard, edges: router.selectedTab == .search ? .bottom : [])
         .sheet(item: $router.activeChallenge) { request in
             // A sheet has its own origin, safe area and potentially a different reservation.
             DuoGeometryReaderView { metrics in

@@ -57,47 +57,62 @@ struct SearchScreenView: View {
         }
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: model.searchQuery, initial: true) { _, _ in model.synchronizeQuery() }
+        .onChange(of: model.router.searchQuery, initial: true) { _, _ in model.synchronizeQuery() }
     }
 
     private var queryBar: some View {
-        HStack(spacing: 10) {
+        // Edit the scene's stored text directly; only onChange schedules live searches.
+        @Bindable var router = model.router
+        let hasText = !router.searchQuery.isEmpty
+        return HStack(spacing: 10) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索番名或别名", text: $model.searchQuery)
+                TextField("搜索番名或别名", text: $router.searchQuery)
                     .accessibilityIdentifier("search.query")
                     .focused($editing)
+                    .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
                     .onSubmit {
                         editing = false
                         if !model.isSearching { model.synchronizeQuery(force: true) }
                     }
-                if !model.searchQuery.isEmpty {
-                    Button { model.searchQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .accessibilityLabel("清空搜索")
+                // Reserve both action slots even when inactive so the field never shifts.
+                Button {
+                    if hasText { router.searchQuery = "" } else { editing = false }
+                } label: {
+                    Image(systemName: hasText ? "xmark.circle.fill" : "keyboard.chevron.compact.down")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 44)
                 }
+                .accessibilityIdentifier("search.editAction")
+                .accessibilityLabel(hasText ? "清空搜索" : "收起键盘")
+                .opacity(hasText || editing ? 1 : 0)
+                .disabled(!hasText && !editing)
+                .accessibilityHidden(!hasText && !editing)
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 44)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
-            if model.isSearching {
-                Button("停止") { model.cancel() }.fixedSize()
-            } else if !model.searchQuery.isEmpty {
-                Button { model.synchronizeQuery(force: true) } label: {
-                    Image(systemName: "arrow.clockwise")
+            Button {
+                if model.isSearching { model.cancel() } else { model.synchronizeQuery(force: true) }
+            } label: {
+                Group {
+                    if model.isSearching { Text("停止") } else { Image(systemName: "arrow.clockwise") }
                 }
-                .accessibilityLabel("重新搜索")
+                .frame(width: 44, height: 44)
             }
+            .accessibilityLabel(model.isSearching ? "停止" : "重新搜索")
+            .opacity(hasText ? 1 : 0)
+            .disabled(!hasText)
+            .accessibilityHidden(!hasText)
         }
     }
 
     @ViewBuilder private var emptyState: some View {
         if model.isSearching {
             ProgressView("正在查询各源站…")
-        } else if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if model.router.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ContentUnavailableView("跨站搜索", systemImage: "text.magnifyingglass",
                                    description: Text("输入番名，比较不同来源的线路和集数。"))
         } else if model.wasCancelled {
