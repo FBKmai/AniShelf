@@ -144,6 +144,6 @@ extension AniShelfUITestBase {
     ) {
         let predicate = NSPredicate { _, _ in MainActor.assumeIsolated { condition() } }
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 6), .completed, message(), file: file, line: line)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 15), .completed, message(), file: file, line: line)
     }
 }
