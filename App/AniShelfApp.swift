@@ -22,7 +22,7 @@ private struct ShelfWindow: View {
         if let root = recovered ?? delegate.root {
             ShelfContent(root: root)
                 .onChange(of: phase) { _, next in
-                    if next != .active { root.playback.flushProgress() }
+                    if root.router.isPlayerPresented { root.playback.handleScenePhaseChange(next) }
                 }
         } else {
             ContentUnavailableView {
@@ -72,6 +72,7 @@ private struct ShelfContent: View {
                 }
             }
         }
+        .environment(\.posterCache, root.covers)
         .onChange(of: root.router.activeChallenge?.id) { _, id in
             if id == nil { root.presentNextChallenge() }
         }

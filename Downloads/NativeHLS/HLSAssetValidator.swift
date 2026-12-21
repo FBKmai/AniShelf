@@ -36,23 +36,14 @@ struct HLSAssetValidator: Sendable {
         } catch {
             throw AppError.corruptedAsset(reason: "HLS 离线包不存在或无法读取")
         }
+        DeviceLog.shared.record(.hlsPackageBytes, job: metadata.jobID, value: size)
         guard size > 0 else { throw AppError.corruptedAsset(reason: "HLS 离线包为空") }
 
-        let asset = AVURLAsset(url: package)
-        guard asset.assetCache?.isPlayableOffline == true else {
-            throw AppError.corruptedAsset(reason: "HLS 缓存不可离线播放")
-        }
-        guard let (duration, tracks, playable) = try? await asset.load(.duration, .tracks, .isPlayable),
-              playable, duration.seconds.isFinite, duration.seconds > 0, !tracks.isEmpty else {
-            throw AppError.corruptedAsset(reason: "无法验证 HLS 时长和轨道")
-        }
+        _ = try await Self.openOfflinePackage(at: package, job: metadata.jobID)
 
-        let bookmark: Data
-        do {
-            bookmark = try package.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-        } catch {
-            throw AppError.persistenceFailed(reason: "无法创建 HLS 离线书签")
-        }
+        // The validated sandbox-relative location is sufficient if iOS cannot create a bookmark.
+        let bookmark = try? package.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil,
+                                                 relativeTo: nil)
         return OfflineAssetDescriptor(
             id: UUID(), jobID: metadata.jobID, canonicalAnimeID: metadata.canonicalAnimeID,
             sourceID: metadata.sourceID, sourceAnimeID: metadata.sourceAnimeID, routeID: metadata.routeID,
@@ -60,6 +51,39 @@ struct HLSAssetValidator: Sendable {
             assetType: .nativeHLS, relativeLocation: path, bookmarkData: bookmark, sizeBytes: size,
             isPlayableOffline: true, verifiedAt: Date(), isMissing: false
         )
+    }
+
+    /// HLS renditions need not expose a static AVAsset track list. Load the local
+    /// asset before consulting its cache, which can still be finalizing at completion.
+    static func openOfflinePackage(at url: URL, job: UUID? = nil) async throws -> AVURLAsset {
+        guard url.isFileURL, url.pathExtension.lowercased() == "movpkg" else {
+            throw AppError.corruptedAsset(reason: "无效的 HLS 离线包路径")
+        }
+        var failure = AppError.corruptedAsset(reason: "HLS 缓存不可离线播放")
+        for delay in [0, 250, 750, 1500] {
+            try Task.checkCancellation()
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            let asset = AVURLAsset(url: url)
+            do {
+                let (playable, duration) = try await asset.load(.isPlayable, .duration)
+                DeviceLog.shared.record(.hlsMediaLoad, job: job, value: Int64(exactly: duration.seconds.rounded()),
+                                        code: playable ? 1 : 0)
+                guard playable, duration.seconds.isFinite, duration.seconds > 0 else {
+                    failure = .corruptedAsset(reason: "无法读取 HLS 离线媒体或时长")
+                    continue
+                }
+            } catch {
+                try Task.checkCancellation()
+                DeviceLog.shared.record(.hlsMediaLoad, job: job, code: (error as NSError).code)
+                failure = .corruptedAsset(reason: "无法读取 HLS 离线媒体或时长")
+                continue
+            }
+            let ready = asset.assetCache?.isPlayableOffline == true
+            DeviceLog.shared.record(.hlsOfflineReady, job: job, code: ready ? 1 : 0)
+            if ready { return asset }
+            failure = .corruptedAsset(reason: "HLS 缓存不可离线播放")
+        }
+        throw failure
     }
 
     /// Count allocated file blocks once per inode, not the directory entry size or network estimates.

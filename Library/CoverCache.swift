@@ -39,13 +39,21 @@ actor CoverCache {
         defer { if let workID, loading[workID] == token { loading[workID] = nil } }
         let policy = RequestPolicy(allowedHosts: [host], referer: nil, origin: nil, userAgent: nil,
                                    cookieScope: nil, timeoutSeconds: 15)
-        let response = try await client.send(URLRequest(url: remoteURL), policy: policy)
+        let response: HTTPResponseDTO
+        do {
+            response = try await client.send(URLRequest(url: remoteURL), policy: policy)
+        } catch {
+            if !Task.isCancelled { DeviceLog.shared.record(.imageNetworkFailed, code: (error as NSError).code) }
+            throw error
+        }
+        DeviceLog.shared.record(.imageHTTP, value: Int64(response.statusCode))
         try Task.checkCancellation()
         // Do not resurrect a cover deleted while the HTTP request was suspended.
         if let workID, loading[workID] != token { throw AppError.cancelled }
         guard (200..<300).contains(response.statusCode),
               let source = CGImageSourceCreateWithData(response.data as CFData, nil),
               let image = thumbnail(source, size: size) else {
+            DeviceLog.shared.record(.imageDecodeFailed, value: Int64(response.data.count))
             throw AppError.invalidSourceResponse(sourceID: "cover", detail: "无法解码封面")
         }
         try persist(response.data, to: file)

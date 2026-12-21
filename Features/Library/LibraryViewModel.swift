@@ -63,6 +63,9 @@ final class LibraryViewModel {
 
     private let service: any LibraryScreenServicing
     private let playback: PlaybackSession
+    private let sources: SourceRegistry?
+    private let resolver: (any MediaResolving)?
+    var history: LocalHistory { playback.history }
     let covers: CoverCache
     var keyword = ""
     var filter: LibraryFilter = .all
@@ -80,13 +83,16 @@ final class LibraryViewModel {
     private var loadedListing: Listing?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
-    init(service: any LibraryScreenServicing, playback: PlaybackSession) {
+    init(service: any LibraryScreenServicing, playback: PlaybackSession, sources: SourceRegistry? = nil,
+         resolver: (any MediaResolving)? = nil) {
+        self.sources = sources
+        self.resolver = resolver
         self.service = service
         self.playback = playback
         covers = service.covers
     }
 
-    var isBusy: Bool { isDeleting || startingEpisodeID != nil }
+    var isBusy: Bool { isDeleting || startingEpisodeID != nil || resumingStream != nil }
     var listing: Listing { Listing(filter: filter, sort: sort, revision: revision) }
     private var usesCatalog: Bool { filter == .all && sort == .recentlyWatched }
     var isFiltering: Bool { !usesCatalog && loadedListing != listing }
@@ -160,6 +166,27 @@ final class LibraryViewModel {
 
     func episodes(for workID: UUID) async throws -> [LibraryEpisodeDTO] {
         try await service.episodes(workID: workID)
+    }
+
+    private(set) var resumingStream: [String]?
+
+    func resumeStream(_ entry: RecentStream, router: SceneRouter) async throws {
+        guard !isBusy, let sources, let resolver else { return }
+        resumingStream = entry.id
+        defer { resumingStream = nil }
+        guard let source = await sources.provider(for: entry.sourceID), source.descriptor.isEnabled else {
+            throw AppError.sourceUnavailable(sourceID: entry.sourceID, reason: "Disabled")
+        }
+        let reference = SourceAnimeReference(sourceID: entry.sourceID, sourceAnimeID: entry.sourceAnimeID, detailURL: nil)
+        let detail = try await source.detail(reference: reference)
+        guard let route = detail.routes.first(where: { $0.id == entry.routeID }),
+              let episode = route.episodes.first(where: { $0.id == entry.id + [entry.routeID, entry.episodeID] }) else {
+            throw AppError.ruleOutdated(sourceID: entry.sourceID)
+        }
+        let ticket = try await resolver.resolve(episode: episode, intent: .preview)
+        guard !Task.isCancelled, router.selectedTab == .library, !router.isPlayerPresented else { return }
+        try await playback.play(ticket: ticket, detail: detail, route: route)
+        router.openPlayer(episodeID: episode.episodeID, sourceID: episode.sourceID, routeID: episode.routeID)
     }
 
     func play(_ episode: LibraryEpisodeDTO, router: SceneRouter) async throws {

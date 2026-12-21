@@ -4,9 +4,10 @@ struct GiriSource: SourceProvider {
     static let defaultDescriptor: SourceDescriptor = {
         let site = URL(string: "https://ani.girigirilove.com")!
         return SourceDescriptor(
-            id: "girigirilove", displayName: "giriGiriLove", baseURL: site, imageBaseURL: site,
+            id: "girigirilove", displayName: "giriGiriLove", baseURL: site,
+            imageBaseURL: URL(string: "https://jpg.girigirilove.com")!,
             apiBaseURL: URL(string: "https://m3u8.girigirilove.com")!,
-            allowedHosts: ["ani.girigirilove.com", "m3u8.girigirilove.com", "akua.girigirilove.com"],
+            allowedHosts: ["ani.girigirilove.com", "m3u8.girigirilove.com", "jpg.girigirilove.com", "akua.girigirilove.com"],
             capabilities: [.search, .detail, .directMedia, .onlinePlay, .offlineHLS, .offlineMP4, .accountLogin],
             isEnabled: true, priority: 10, isBuiltIn: true, ruleVersion: "1", supportsConfigurableDomain: true
         )

@@ -8,6 +8,7 @@ struct LibraryScreenView: View {
     @Environment(\.duoLayoutMetrics) private var metrics
     @Environment(\.scenePhase) private var phase
     @State private var playbackError = false
+    @State private var playbackMessage = ""
 
     init(model: LibraryViewModel) {
         self.model = model
@@ -20,6 +21,7 @@ struct LibraryScreenView: View {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.callout).padding(.horizontal)
                 }
+                continueWatching
                 if model.revision == 0 {
                     if model.loadError == nil {
                         ProgressView("正在读取番库…").frame(maxWidth: .infinity)
@@ -40,7 +42,6 @@ struct LibraryScreenView: View {
                     if model.works.isEmpty {
                         emptyLibrary
                     } else {
-                        continueWatching
                         controls.padding(.horizontal)
                         posterWall.padding(.horizontal)
                     }
@@ -58,24 +59,51 @@ struct LibraryScreenView: View {
             }
         }
         .task(id: model.listing) { await model.loadListing() }
-        .alert("无法离线播放", isPresented: $playbackError) {
+        .alert("无法继续播放", isPresented: $playbackError) {
             Button("好", role: .cancel) {}
         } message: {
-            Text("请确认本地文件可用，缺失的剧集需要重新下载。")
+            Text(playbackMessage)
         }
+    }
+
+    private enum Recent: Identifiable {
+        case online(RecentStream)
+        case offline(LibraryWorkDTO, LibraryEpisodeDTO)
+        var id: [String] {
+            switch self {
+            case .online(let entry): entry.id
+            case .offline(_, let episode): [episode.sourceID, episode.sourceAnimeID]
+            }
+        }
+        var date: Date {
+            switch self {
+            case .online(let entry): entry.watchedAt
+            case .offline(let work, _): work.lastWatchedAt ?? .distantPast
+            }
+        }
+    }
+
+    private var recentItems: [Recent] {
+        var items = model.history.streams.map(Recent.online)
+        for work in model.works {
+            if let episode = model.watchStatus[work.id]?.next { items.append(.offline(work, episode)) }
+        }
+        var seen = Set<[String]>()
+        return items.sorted { $0.date > $1.date }.filter { seen.insert($0.id).inserted }
     }
 
     @ViewBuilder
     private var continueWatching: some View {
-        let recent = model.works.filter { model.watchStatus[$0.id]?.next != nil }
+        let recent = recentItems
         if !recent.isEmpty && model.keyword.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text("继续观看").font(.title3.bold()).padding(.horizontal)
+                Text("最近观看").font(.title3.bold()).padding(.horizontal)
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
-                        ForEach(recent) { work in
-                            if let episode = model.watchStatus[work.id]?.next {
-                                resumeButton(work: work, episode: episode)
+                        ForEach(recent) { item in
+                            switch item {
+                            case .offline(let work, let episode): resumeButton(work: work, episode: episode)
+                            case .online(let entry): streamButton(entry)
                             }
                         }
                     }
@@ -88,12 +116,53 @@ struct LibraryScreenView: View {
         }
     }
 
+    private func timestamp(_ position: Double) -> String {
+        let total = Int(max(0, min(86_400_000, position)))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    private func streamButton(_ entry: RecentStream) -> some View {
+        Button {
+            Task {
+                do { try await model.resumeStream(entry, router: router) }
+                catch {
+                    playbackMessage = (error as? AppError)?.errorDescription ?? "暂时无法获取播放地址，请稍后再试。"
+                    playbackError = true
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                if model.resumingStream == entry.id { ProgressView() }
+                else { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(Color.accentColor) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(entry.title).font(.headline).lineLimit(1)
+                    Text("\(entry.episodeTitle) · \(entry.completed ? "已看完" : timestamp(entry.position))")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                    ProgressView(value: entry.duration > 0 ? min(1, entry.position / entry.duration) : 0)
+                        .accessibilityLabel("本集观看进度")
+                }
+            }
+            .padding()
+            .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.88, metrics.preferredGridColumnWidth * 1.75) }
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isBusy)
+        .contextMenu {
+            Button("移除观看记录", systemImage: "trash", role: .destructive) { model.history.removeStream(entry) }
+        }
+    }
+
     private func resumeButton(work: LibraryWorkDTO, episode: LibraryEpisodeDTO) -> some View {
         let preferredWidth = metrics.preferredGridColumnWidth * 1.75
         return Button {
             Task {
                 do { try await model.play(episode, router: router) }
-                catch { playbackError = true }
+                catch {
+                    playbackMessage = "请确认本地文件可用，缺失的剧集需要重新下载。"
+                    playbackError = true
+                }
             }
         } label: {
             HStack(spacing: 12) {
@@ -105,7 +174,7 @@ struct LibraryScreenView: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(work.title).font(.headline).lineLimit(1)
-                    Text(episode.progress?.isCompleted == true ? "重看 · \(episode.title)" : episode.title)
+                    Text(episode.progress?.isCompleted == true ? "重看 · \(episode.playerTitle)" : "\(episode.playerTitle) · \(timestamp(episode.progress?.positionSeconds ?? 0))")
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     ProgressView(value: episode.watchedFraction).accessibilityLabel("本集观看进度")
                 }
@@ -211,7 +280,7 @@ struct LibraryScreenView: View {
 
     private var emptyLibrary: some View {
         ContentUnavailableView {
-            Label("番库还是空的", systemImage: "books.vertical")
+            Label(model.history.streams.isEmpty ? "番库还是空的" : "暂无离线番剧", systemImage: "books.vertical")
         } description: {
             Text("下载后，即使没有网络也能在这里观看。")
         } actions: {

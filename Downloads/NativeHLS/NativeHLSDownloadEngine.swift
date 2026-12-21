@@ -7,9 +7,15 @@ actor NativeHLSDownloadEngine: TransferEngine {
     private typealias Completion = @MainActor @Sendable () -> Void
 
     private let validator = HLSAssetValidator()
+    private let sessionIdentifier: String
+
+    init(sessionIdentifier: String = NativeHLSDownloadEngine.backgroundIdentifier) {
+        self.sessionIdentifier = sessionIdentifier
+    }
     private var session: AVAssetDownloadURLSession?
     private var active: [UUID: AVAssetDownloadTask] = [:]
     private var locations: [Int: URL] = [:]
+    private var segmentBytes: [Int: Int64] = [:]
     private var cancelling: Set<Int> = []
     private var verifying: [UUID: TransferHandle] = [:]
     private var restored = false
@@ -49,7 +55,7 @@ actor NativeHLSDownloadEngine: TransferEngine {
 
     private func connect() -> AVAssetDownloadURLSession {
         if let session { return session }
-        let configuration = URLSessionConfiguration.background(withIdentifier: Self.backgroundIdentifier)
+        let configuration = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
         configuration.sessionSendsLaunchEvents = true
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
@@ -127,6 +133,7 @@ actor NativeHLSDownloadEngine: TransferEngine {
         if let task = try await lookup(handle) {
             active[handle.id] = nil
             locations[task.taskIdentifier] = nil
+            segmentBytes[task.taskIdentifier] = nil
             cancelling.insert(task.taskIdentifier)
             task.cancel()
         } else if let current = verifying[handle.id],
@@ -184,7 +191,7 @@ actor NativeHLSDownloadEngine: TransferEngine {
 
     func handleBackgroundSessionEvents(identifier: String,
                                        completionHandler: @escaping @MainActor @Sendable () -> Void) async {
-        guard identifier == Self.backgroundIdentifier else {
+        guard identifier == sessionIdentifier else {
             await completionHandler()
             return
         }
@@ -212,10 +219,17 @@ actor NativeHLSDownloadEngine: TransferEngine {
         case let .location(taskID, metadata, url):
             guard accepts(taskID, jobID: metadata.jobID) else { return }
             locations[taskID] = url
+        case let .segmentBytes(taskID, metadata, count):
+            guard accepts(taskID, jobID: metadata.jobID), count > 0 else { return }
+            segmentBytes[taskID, default: 0] += count
         case let .progress(taskID, metadata, fraction, received, expected):
             guard accepts(taskID, jobID: metadata.jobID), active[metadata.jobID]?.state != .suspended else { return }
-            send(.progress(jobID: metadata.jobID, progress: fraction, downloadedBytes: received, expectedBytes: expected))
+            // Both counters describe the same transfer. Never add them together.
+            let written = max(received, segmentBytes[taskID] ?? 0)
+            send(.progress(jobID: metadata.jobID, progress: fraction, downloadedBytes: written,
+                           expectedBytes: expected.flatMap { $0 >= written ? $0 : nil }))
         case let .complete(taskID, metadata, error):
+            segmentBytes[taskID] = nil
             let id = metadata.jobID
             let location = locations.removeValue(forKey: taskID)
             guard cancelling.remove(taskID) == nil, accepts(taskID, jobID: id) else { return }

@@ -4,7 +4,7 @@ import XCTest
 
 // Bound waits for callbacks, not the order or timing of the operations under test.
 func integrationFirst<Element: Sendable>(
-    _ stream: AsyncStream<Element>,
+    _ stream: AsyncStream<Element>, timeout: Duration = .seconds(10),
     matching predicate: @escaping @Sendable (Element) -> Bool = { _ in true }
 ) async throws -> Element {
     try await withThrowingTaskGroup(of: Element.self) { group in
@@ -13,7 +13,7 @@ func integrationFirst<Element: Sendable>(
             throw CancellationError()
         }
         group.addTask {
-            try await Task.sleep(for: .seconds(10))
+            try await Task.sleep(for: timeout)
             throw URLError(.timedOut)
         }
         defer { group.cancelAll() }

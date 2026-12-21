@@ -76,6 +76,7 @@ struct SearchScreenView: View {
                     .submitLabel(.search)
                     .onSubmit {
                         editing = false
+                        model.history.remember(router.searchQuery)
                         if !model.isSearching { model.synchronizeQuery(force: true) }
                     }
                     .frame(maxWidth: .infinity, minHeight: 36)
@@ -120,8 +121,36 @@ struct SearchScreenView: View {
         if model.isSearching {
             ProgressView("正在查询各源站…")
         } else if model.router.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ContentUnavailableView("跨站搜索", systemImage: "text.magnifyingglass",
-                                   description: Text("输入番名，比较不同来源的线路和集数。"))
+            if model.history.searches.isEmpty {
+                ContentUnavailableView("跨站搜索", systemImage: "text.magnifyingglass",
+                                       description: Text("输入番名，比较不同来源的线路和集数。"))
+            } else {
+                List {
+                    Section {
+                        ForEach(model.history.searches, id: \.self) { query in
+                            HStack {
+                                Button {
+                                    editing = false
+                                    model.router.searchQuery = query
+                                    model.history.remember(query)
+                                } label: {
+                                    Label(query, systemImage: "clock.arrow.circlepath").lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }
+                                Button { model.history.removeSearch(query) } label: {
+                                    Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 44, height: 44)
+                                }.accessibilityLabel("移除搜索记录 \(query)")
+                            }.buttonStyle(.plain)
+                        }
+                    } header: {
+                        HStack {
+                            Text("最近搜索")
+                            Spacer()
+                            Button("清空记录") { model.history.removeSearch() }
+                        }
+                    }
+                }.listStyle(.plain).scrollDismissesKeyboard(.interactively)
+            }
         } else if model.wasCancelled {
             ContentUnavailableView("搜索已停止", systemImage: "stop.circle",
                                    description: Text("点按刷新按钮重新查询所有源站。"))
@@ -233,14 +262,20 @@ private struct SourceStatusChip: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var posterCache: CoverCache? = nil
+}
+
 struct AnimePoster: View {
     let url: URL?
     let width: CGFloat
+    @Environment(\.posterCache) private var cache
+    @State private var poster: CGImage?
 
     var body: some View {
-        AsyncImage(url: url) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
+        ZStack {
+            if let poster {
+                Image(decorative: poster, scale: 1).resizable().scaledToFill()
             } else {
                 Image(systemName: "film.stack").foregroundStyle(.secondary)
             }
@@ -249,5 +284,12 @@ struct AnimePoster: View {
         .background(.quaternary)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityHidden(true)
+        .task(id: url) {
+            poster = nil
+            guard let url, let cache else { return }
+            let image = try? await cache.image(remoteURL: url)
+            guard !Task.isCancelled else { return }
+            poster = image
+        }
     }
 }

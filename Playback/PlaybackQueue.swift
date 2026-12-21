@@ -6,6 +6,23 @@ struct PlaybackQueue: Sendable {
     private(set) var currentIndex: Int?
     var autoPlayNext: Bool
     var allowsStreaming: Bool
+    private(set) var onlineTitle: String?
+
+    init(detail: SourceAnimeDetail, route: AnimeRoute, selected: SourceEpisodeReference, autoPlayNext: Bool) throws {
+        let workID = UUID()
+        let rows = route.episodes.map { episode in
+            LibraryEpisodeDTO(id: UUID(), workID: workID, sourceID: episode.sourceID,
+                              sourceAnimeID: episode.sourceAnimeID, routeID: episode.routeID, routeName: route.name,
+                              episodeID: episode.episodeID, title: episode.title, episodeNumber: episode.episodeNumber,
+                              asset: nil, progress: nil)
+        }
+        guard let index = route.episodes.firstIndex(where: { $0.id == selected.id }),
+              detail.reference.id == [selected.sourceID, selected.sourceAnimeID], route.id == selected.routeID else {
+            throw AppError.unsupportedMedia(reason: "Episode not found")
+        }
+        self.init(episodes: rows, startingAt: index, autoPlayNext: autoPlayNext, allowsStreaming: true)
+        onlineTitle = detail.title
+    }
 
     init(episodes: [LibraryEpisodeDTO] = [], startingAt index: Int = 0,
          autoPlayNext: Bool = true, allowsStreaming: Bool = false) {

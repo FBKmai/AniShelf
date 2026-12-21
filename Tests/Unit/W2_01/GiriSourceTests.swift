@@ -56,7 +56,22 @@ private enum GiriFixture {
 }
 
 final class GiriSourceTests: XCTestCase {
-    func testSearchUsesListEnvelopeAndSiteImageBase() async throws {
+    func testPackagedRuleResolvesAbsoluteListAndRelativeDetailCoversToSameCDN() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let rules = try await RuleCatalog(directory: directory).rules()
+        let rule = try XCTUnwrap(rules.first { $0.id == GiriFixture.reference.sourceID })
+        let descriptor = try SourceRegistry.descriptor(for: rule, native: GiriSource.defaultDescriptor)
+        let list = GiriFixture.list.replacingOccurrences(of: "upload/vod/", with: "https://jpg.girigirilove.com/upload/vod/")
+        let page = try await GiriSource(descriptor: descriptor, client: GiriMockClient(list)).search(query: "学生会", cursor: nil)
+        let detail = try await GiriSource(descriptor: descriptor, client: GiriMockClient(GiriFixture.detail))
+            .detail(reference: GiriFixture.reference)
+        let cover = try XCTUnwrap(page.items.first?.coverURL)
+        XCTAssertEqual(cover.absoluteString, "https://jpg.girigirilove.com/upload/vod/20261001-1/27203.webp")
+        XCTAssertEqual(detail.coverURL, cover)
+        XCTAssertNil(SourceURLBuilder.coverURL("https://jpg.girigirilove.com.example.org/a.webp", for: descriptor))
+    }
+
+    func testSearchUsesListEnvelopeAndImageCDN() async throws {
         let client = GiriMockClient(GiriFixture.list)
         let page = try await GiriSource(client: client).search(query: "脑洞学生会", cursor: nil)
         XCTAssertEqual(page.sourceID, "girigirilove")
@@ -66,7 +81,7 @@ final class GiriSourceTests: XCTestCase {
         let item = try XCTUnwrap(page.items.first)
         XCTAssertEqual(item.reference, GiriFixture.reference)
         XCTAssertEqual(item.title, "学生会也有洞！")
-        XCTAssertEqual(item.coverURL?.absoluteString, "https://ani.girigirilove.com/upload/vod/20261001-1/27203.webp")
+        XCTAssertEqual(item.coverURL?.absoluteString, "https://jpg.girigirilove.com/upload/vod/20261001-1/27203.webp")
         XCTAssertEqual(item.remarks, "更新至12集")
         XCTAssertEqual(item.year, 2026)
         XCTAssertEqual(item.workKind, .tv)

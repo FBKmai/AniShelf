@@ -330,6 +330,65 @@ final class DownloadCoordinatorTests: XCTestCase {
         XCTAssertTrue(direct.isEmpty)
     }
 
+    func testHLSFullTimelineWithUnknownBytesRequiresValidationBeforeReportingPackageSize() async throws {
+        let fixture = Fixture()
+        let item = request(5, source: "HLS")
+        let id = item.jobID
+        try await fixture.coordinator.enqueue(item)
+        _ = try await fixture.wait(for: id, .downloading)
+        await fixture.hls.emit(.progress(jobID: id, progress: 1, downloadedBytes: 0, expectedBytes: nil))
+        await fixture.hls.emit(.stateChanged(jobID: id, state: .verifying, message: nil))
+        let verifying = try await fixture.wait(for: id, .verifying)
+        XCTAssertEqual(verifying.progress, 1)
+        XCTAssertNil(verifying.expectedBytes)
+        let before = await fixture.repository.commits
+        XCTAssertTrue(before.isEmpty)
+        await fixture.hls.complete(item)
+        let saved = try await fixture.wait(for: id, .completed)
+        XCTAssertEqual(saved.downloadedBytes, 123)
+        XCTAssertEqual(saved.expectedBytes, saved.downloadedBytes)
+        let after = await fixture.repository.commits
+        XCTAssertEqual(after, [id])
+    }
+
+    func testHLSRetryAfterFailedVerificationStartsWithFreshTimeline() async throws {
+        let fixture = Fixture()
+        let item = request(5, source: "HLS")
+        let id = item.jobID
+        try await fixture.coordinator.enqueue(item)
+        _ = try await fixture.wait(for: id, .downloading)
+        await fixture.hls.emit(.progress(jobID: id, progress: 1, downloadedBytes: 500, expectedBytes: 500))
+        await fixture.hls.emit(.stateChanged(jobID: id, state: .verifying, message: nil))
+        await fixture.hls.emit(.failed(jobID: id, error: .corruptedAsset(reason: "HLS 缓存不可离线播放")))
+        let failed = try await fixture.wait(for: id, .failed)
+        XCTAssertTrue(failed.errorMessage?.contains("缓存") == true)
+        try await fixture.coordinator.retry(jobID: id)
+        let restarted = try await fixture.wait(for: id, .downloading)
+        XCTAssertEqual(restarted.progress, 0)
+        XCTAssertEqual(restarted.downloadedBytes, 0)
+        XCTAssertNil(restarted.expectedBytes)
+    }
+
+    func testWrappedHLSConnectionLossRetriesAndCompletesSameJob() async throws {
+        let fixture = Fixture()
+        let item = request(1, source: "HLS")
+        try await fixture.coordinator.enqueue(item)
+        _ = try await fixture.wait(for: item.jobID, .downloading)
+        let wrapped = NSError(domain: "AVFoundationErrorDomain", code: -11800,
+                              userInfo: [NSUnderlyingErrorKey: URLError(.networkConnectionLost) as NSError])
+        let error = AssetDownloadSessionDelegate.transferError(wrapped, sourceID: item.sourceID)
+        await fixture.hls.emit(.failed(jobID: item.jobID, error: error))
+        _ = try await fixture.matching { jobs in
+            jobs.contains { $0.id == item.jobID && $0.retryCount == 1 && $0.state == .downloading }
+        }
+        await fixture.hls.complete(item)
+        _ = try await fixture.wait(for: item.jobID, .completed)
+        let starts = await fixture.hls.starts
+        let commits = await fixture.repository.commits
+        XCTAssertEqual(starts, [item.jobID, item.jobID])
+        XCTAssertEqual(commits, [item.jobID])
+    }
+
     func testSessionRecoveryUsesFailedGenerationOnceThenWaitsForLogin() async throws {
         let sessions = Sessions()
         let expired = AppError.sessionExpired(sourceID: "A")
@@ -432,9 +491,31 @@ final class DownloadCoordinatorTests: XCTestCase {
         try await fixture.coordinator.enqueue(item)
         _ = try await fixture.wait(for: item.jobID, .downloading)
         await fixture.file.complete(item)
-        _ = try await fixture.wait(for: item.jobID, .failed)
+        let failed = try await fixture.wait(for: item.jobID, .failed)
+        XCTAssertTrue(failed.errorMessage?.contains("番库入库") == true)
         let commits = await fixture.repository.commits
         XCTAssertTrue(commits.isEmpty)
+    }
+
+    func testFailureRecordRestoresOnlyMatchingAttemptAndNeverStoresRawErrors() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DownloadFailureRecord.Store(directory: directory)
+        var job = DownloadJob(request: request(5, source: "HLS")).snapshot
+        job.state = .failed
+        let transfer = DownloadFailureRecord(stage: .transfer, error: .hlsTransferFailed(code: -11800, underlyingCode: -1001),
+                                             updatedAt: job.updatedAt)
+        try store.save(transfer, for: job.id)
+        XCTAssertTrue(store.restore(job)?.contains("-11800 / -1001") == true)
+        job.updatedAt.addTimeInterval(1)
+        XCTAssertNil(store.restore(job))
+        let raw = "https://example.org/private-playlist.m3u8"
+        let failure = DownloadFailureRecord(stage: .validation, error: .corruptedAsset(reason: raw), updatedAt: job.updatedAt)
+        try store.save(failure, for: job.id)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(failure), as: UTF8.self).contains(raw))
+        XCTAssertTrue(store.restore(job)?.contains("离线包校验") == true)
+        store.remove(job.id)
+        XCTAssertNil(store.restore(job))
     }
 
     func testStateMachineRejectsOutOfOrderTerminalUpdates() {

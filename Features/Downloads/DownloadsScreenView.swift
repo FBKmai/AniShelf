@@ -129,7 +129,11 @@ struct DownloadsScreenView: View {
             .buttonStyle(.plain)
             .accessibilityHint(split ? "在检查器中查看任务" : (expanded ? "收起详情" : "展开详情"))
             .accessibilityAddTraits(highlighted ? .isSelected : [])
-            if expanded { DownloadDiagnostics(job: row.job) }
+            if expanded {
+                DownloadDiagnostics(job: row.job)
+            } else if row.job.state == .failed, let error = row.job.errorMessage {
+                Text(error).font(.footnote).foregroundStyle(.secondary)
+            }
             DownloadControls(model: model, row: row)
         }
         .padding(14)
@@ -220,7 +224,11 @@ private struct TransferProgress: View {
                     .foregroundStyle(status.tint).fontWeight(.medium)
                 Spacer()
                 if !unknown {
-                    Text(fraction, format: .percent.precision(.fractionLength(0)))
+                    if job.assetType == .nativeHLS && job.state != .completed {
+                        Text("分段进度 \(fraction, format: .percent.precision(.fractionLength(0)))")
+                    } else {
+                        Text(fraction, format: .percent.precision(.fractionLength(0)))
+                    }
                 }
             }
             ProgressView(value: unknown ? nil : fraction, total: 1)
@@ -236,14 +244,21 @@ private struct TransferProgress: View {
         .font(.footnote.monospacedDigit())
     }
 
-    private var size: some View {
-        let written = downloadSize(row.job.downloadedBytes)
-        let total = row.job.expectedBytes.flatMap { $0 > 0 ? downloadSize($0) : nil }
-        return Text("\(written) / \(total ?? "总量未知")")
+    @ViewBuilder private var size: some View {
+        let job = row.job
+        let written = downloadSize(job.downloadedBytes)
+        let total = job.expectedBytes.flatMap { $0 > 0 ? downloadSize($0) : nil }
+        if job.assetType == .nativeHLS && job.downloadedBytes == 0 {
+            Text("HLS · 按视频时长计进度")
+        } else if job.assetType == .nativeHLS && total == nil {
+            Text("已接收 \(written)")
+        } else {
+            Text("\(written) / \(total ?? "总量未知")")
+        }
     }
 
     @ViewBuilder private var speed: some View {
-        if row.job.state == .downloading {
+        if row.job.state == .downloading && (row.job.assetType != .nativeHLS || row.job.downloadedBytes > 0) {
             if let rate = row.bytesPerSecond {
                 Text("约 \(downloadSize(rate))/秒")
             } else {
@@ -258,7 +273,11 @@ private struct DownloadDiagnostics: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(job.state.presentation.detail)
+            if job.state == .failed && (job.errorMessage ?? "").isEmpty {
+                Text("此任务没有保留失败原因。进度仅表示传输进度，不代表已通过校验或入库。")
+            } else {
+                Text(job.state.presentation.detail)
+            }
             if let error = job.errorMessage, !error.isEmpty {
                 Label("错误诊断", systemImage: "exclamationmark.triangle").fontWeight(.semibold)
                 Text(error).textSelection(.enabled)
@@ -359,7 +378,7 @@ private extension DownloadState {
         case .waitingForVerification: ("需验证", "shield.lefthalf.filled", .orange, "请在站点页面完成安全验证，返回后点“继续”。")
         case .verifying: ("校验中", "checkmark.shield", .accentColor, "正在检查文件是否可离线播放，尚未完成入库。")
         case .completed: ("已完成", "checkmark.circle.fill", .green, "已通过离线校验并加入番库。清除下载记录不会删除媒体文件。")
-        case .failed: ("下载失败", "exclamationmark.circle", .red, "下载未完成。请检查网络和剩余空间后重试。")
+        case .failed: ("下载失败", "exclamationmark.circle", .red, "此任务尚未完成离线保存。")
         case .cancelled: ("已取消", "xmark.circle", .secondary, "任务已停止。如需下载，请在作品详情中重新添加。")
         case .missing: ("文件缺失", "doc.badge.ellipsis", .red, "找不到原来的离线文件。重试会重新排队下载。")
         case .removing: ("移除中", "trash", .secondary, "正在清除任务记录。如果长时间未完成，可重试移除。")

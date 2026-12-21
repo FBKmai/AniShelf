@@ -109,6 +109,25 @@ final class NativeHLSEngineTests: XCTestCase {
         }
     }
 
+    func testHLSProgressUsesSegmentMetricsWhenParentReportsZeroWithoutDoubleCounting() async throws {
+        let engine = NativeHLSDownloadEngine()
+        let metadata = HLSTaskMetadata(request: request())
+        let stream = await engine.events()
+        await engine.receive(.segmentBytes(9, metadata, 282_000))
+        await engine.receive(.segmentBytes(9, metadata, 279_180))
+        await engine.receive(.progress(9, metadata, fraction: 0.09, received: 0, expected: nil))
+        await engine.receive(.progress(9, metadata, fraction: 0.10, received: 600_000, expected: nil))
+        await engine.receive(.complete(9, metadata, .cancelled))
+        await engine.receive(.progress(10, metadata, fraction: 0.01, received: 0, expected: nil))
+        var events = stream.makeAsyncIterator()
+        guard case .progress(_, 0.09, 561_180, nil)? = await events.next(),
+              case .progress(_, 0.10, 600_000, nil)? = await events.next(),
+              case .failed(_, .cancelled)? = await events.next(),
+              case .progress(_, 0.01, 0, nil)? = await events.next() else {
+            return XCTFail("Unexpected byte counts or stale progress on a new task")
+        }
+    }
+
     func testFullProgressAndSuccessfulTransportCannotReplacePackageValidation() async {
         let engine = NativeHLSDownloadEngine()
         let metadata = HLSTaskMetadata(request: request())
@@ -141,6 +160,20 @@ final class NativeHLSEngineTests: XCTestCase {
             counter.calls += 1
         }
         XCTAssertEqual(counter.calls, 2)
+    }
+
+    func testWrappedTransferErrorsPreserveNetworkRecoveryAndRedactPrivateDetails() {
+        func classify(_ cause: NSError) -> AppError {
+            let inner = NSError(domain: "CoreMediaErrorDomain", code: -12889, userInfo: [NSUnderlyingErrorKey: cause])
+            let outer = NSError(domain: AVFoundationErrorDomain, code: -11800, userInfo: [NSUnderlyingErrorKey: inner])
+            return AssetDownloadSessionDelegate.transferError(outer, sourceID: "girigirilove")
+        }
+        XCTAssertEqual(classify(URLError(.timedOut) as NSError), .sourceTimeout(sourceID: "girigirilove"))
+        XCTAssertEqual(classify(URLError(.networkConnectionLost) as NSError), .networkUnavailable)
+        let failure = classify(NSError(domain: "CoreMediaErrorDomain", code: -1001,
+                                       userInfo: [NSLocalizedDescriptionKey: "https://example.org/private-playlist.m3u8"]))
+        XCTAssertEqual(failure, .hlsTransferFailed(code: -11800, underlyingCode: -1001))
+        XCTAssertFalse(failure.localizedDescription.contains("private-playlist"))
     }
 
     func testDelegateDistinguishesCancellationNetworkFailureAndSuccessfulDrain() async throws {

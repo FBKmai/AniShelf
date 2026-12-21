@@ -3,9 +3,16 @@ import Foundation
 
 @MainActor
 enum PlaybackSource {
-    static func offline(_ descriptor: OfflineAssetDescriptor, root: URL) throws -> AVURLAsset {
+    static func offline(_ descriptor: OfflineAssetDescriptor, root: URL) async throws -> AVURLAsset {
         let missing = AppError.assetMissing(assetID: descriptor.id)
         guard !descriptor.isMissing else { throw missing }
+        if descriptor.assetType == .nativeHLS {
+            // MP4 uses Application Support; system packages are relative to the sandbox.
+            let library = root.lastPathComponent == "Application Support"
+                ? root.deletingLastPathComponent() : root.appending(path: "Library", directoryHint: .isDirectory)
+            let store = OfflineAssetStore(paths: LibraryPaths(library: library))
+            return try await HLSAssetValidator.openOfflinePackage(at: store.playableURL(for: descriptor))
+        }
 
         var candidates: [URL] = []
         var stale = false
@@ -26,16 +33,12 @@ enum PlaybackSource {
         guard let url = candidates.first(where: { url in
             var directory: ObjCBool = false
             return FileManager.default.fileExists(atPath: url.path, isDirectory: &directory)
-                && directory.boolValue == (descriptor.assetType == .nativeHLS)
+                && !directory.boolValue
         }) else { throw missing }
         guard descriptor.isPlayableOffline else {
             throw AppError.corruptedAsset(reason: "Unverified download")
         }
-        let asset = AVURLAsset(url: url)
-        if descriptor.assetType == .nativeHLS, asset.assetCache?.isPlayableOffline != true {
-            throw AppError.corruptedAsset(reason: "Incomplete HLS package")
-        }
-        return asset
+        return AVURLAsset(url: url)
     }
 
     static func online(_ ticket: MediaTicket, cookieBridge: (any CookieBridging)?) async throws -> AVURLAsset {

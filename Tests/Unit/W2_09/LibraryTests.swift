@@ -178,6 +178,20 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(try f.store.checked(asset).isMissing)
     }
 
+    @MainActor
+    func testHLSPlaybackFindsLibraryRelativePackageWithoutBookmarkAndRejectsInvalidMedia() async throws {
+        let f = try Fixture()
+        defer { try? f.clean() }
+        let package = f.paths.library.appending(path: "Media/episode.movpkg", directoryHint: .isDirectory)
+        try f.write(package.appending(path: "stream/0.ts"), bytes: 24)
+        let asset = f.asset("A", path: "Library/Media/episode.movpkg", hls: true)
+        XCTAssertEqual(try f.store.playableURL(for: asset).path, package.path)
+        do {
+            _ = try await PlaybackSource.offline(asset, root: f.paths.support)
+            XCTFail("Invalid package must never play")
+        } catch AppError.corruptedAsset { /* Found the package and checked its contents. */ }
+    }
+
     func testRejectsTraversalSymlinksAndNonPackageDirectories() throws {
         let f = try Fixture()
         defer { try? f.clean() }

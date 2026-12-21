@@ -17,7 +17,10 @@ final class SearchViewModel {
     private var preferredReference: SourceAnimeReference?
     @ObservationIgnored private var worker: Task<Void, Never>?
 
-    init(router: SceneRouter, search: any SearchCoordinating) {
+    let history: LocalHistory
+
+    init(router: SceneRouter, search: any SearchCoordinating, history: LocalHistory = LocalHistory()) {
+        self.history = history
         self.router = router
         self.search = search
         let text = router.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,6 +48,7 @@ final class SearchViewModel {
             router.selectedRouteID = nil
             router.selectedEpisodeID = nil
         }
+        history.remember(router.searchQuery)
         preferredReference = target.reference
         router.selectedSourceID = target.reference.sourceID
         router.selectedAggregatedGroupID = group.id
@@ -95,6 +99,7 @@ final class SearchViewModel {
                     }
                 case .completed(let completedID):
                     guard completedID == id else { continue }
+                    if !self.groups.isEmpty { self.history.remember(text) }
                     self.queryID = nil
                     return
                 }

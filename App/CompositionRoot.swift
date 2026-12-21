@@ -85,7 +85,8 @@ final class CompositionRoot {
         // LibraryService owns the reconciler and its removal lock. Never run a second
         // reconciler alongside the lazy first read of the library.
         library = LibraryService(repository: repository, covers: covers)
-        playback = PlaybackSession(library: library, assetRoot: paths.support, cookieBridge: bridge) {
+        let history = LocalHistory(defaults: isolated ? nil : .standard)
+        playback = PlaybackSession(library: library, assetRoot: paths.support, cookieBridge: bridge, history: history) {
             [sources, resolver] episode in
             guard let source = await sources.provider(for: episode.sourceID) else {
                 throw AppError.sourceUnavailable(sourceID: episode.sourceID, reason: "来源已停用")
@@ -105,12 +106,13 @@ final class CompositionRoot {
         downloads = DownloadCoordinator(resolver: resolver, repository: repository, engines: engines,
             configuration: configuration, sessions: access,
             scopeForSource: { [access] in access.downloadScope(for: $0) }, registry: sources,
+            failureStore: .init(directory: paths.support.appending(path: "DownloadFailures", directoryHint: .isDirectory)),
             network: { [network] in
                 if isolated { return AsyncStream { $0.finish() } }
                 return await network.updates()
             })
-        libraryModel = LibraryViewModel(service: library, playback: playback)
-        searchModel = SearchViewModel(router: router, search: sources)
+        libraryModel = LibraryViewModel(service: library, playback: playback, sources: sources, resolver: resolver)
+        searchModel = SearchViewModel(router: router, search: sources, history: history)
         detailModel = AnimeDetailViewModel(search: searchModel, sources: sources, resolver: resolver,
             downloads: downloads, library: library, playback: playback)
         downloadsModel = DownloadsViewModel(coordinator: downloads, library: library, playback: playback, sources: sources)
@@ -119,6 +121,7 @@ final class CompositionRoot {
             UserDefaults.standard.set(data, forKey: Self.preferencesKey)
         }
         guard !isolated else { return }
+        DeviceLog.shared.record(.launch)
         listener = Task { [weak self, challenges] in
             for await request in await challenges.requests() {
                 guard let self, !Task.isCancelled else { return }

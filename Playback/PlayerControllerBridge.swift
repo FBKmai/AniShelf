@@ -9,9 +9,17 @@ struct PlayerControllerBridge: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
         controller.allowsPictureInPicturePlayback = true
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = false
         controller.videoGravity = .resizeAspect
         bind(controller)
+        session.displayAttached()
+        Task { @MainActor [weak controller] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let controller, let player = controller.player, let item = player.currentItem else { return }
+            DeviceLog.shared.record(controller.isReadyForDisplay ? .videoReady : .videoNotReady,
+                                    value: Int64(exactly: player.currentTime().seconds.rounded()),
+                                    code: item.status.rawValue, cause: player.timeControlStatus.rawValue)
+        }
         return controller
     }
 

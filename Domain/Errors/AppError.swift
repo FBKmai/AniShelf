@@ -18,6 +18,7 @@ enum AppError: Error, Sendable, Equatable, LocalizedError {
     case offlineNotSupported(reason: String)
     case insufficientStorage(requiredBytes: Int64?, availableBytes: Int64)
     case downloadFailed(reason: String)
+    case hlsTransferFailed(code: Int, underlyingCode: Int?)
     case corruptedAsset(reason: String)
     case assetMissing(assetID: UUID)
     case persistenceFailed(reason: String)
@@ -43,6 +44,15 @@ enum AppError: Error, Sendable, Equatable, LocalizedError {
         case .offlineNotSupported: "此媒体不支持离线保存。"
         case .insufficientStorage(_, let available): "空间不足，剩余 \(available) 字节。"
         case .downloadFailed: "下载失败，请重试。"
+        case let .hlsTransferFailed(code, underlying):
+            "HLS 传输失败（系统错误 \(code)\(underlying.map { " / \($0)" } ?? "")）。"
+        case .corruptedAsset(reason: "系统未交付 HLS 离线包"): "系统未返回 HLS 离线包的位置。"
+        case .corruptedAsset(reason: "无效的 HLS 离线包路径"), .corruptedAsset(reason: "系统未交付本地 HLS 路径"):
+            "系统返回的 HLS 离线包路径无效。"
+        case .corruptedAsset(reason: "HLS 离线包不存在或无法读取"): "HLS 离线包不存在或无法读取。"
+        case .corruptedAsset(reason: "HLS 离线包为空"): "HLS 离线包为空。"
+        case .corruptedAsset(reason: "HLS 缓存不可离线播放"): "分段已接收，但系统未确认 HLS 缓存可离线播放。"
+        case .corruptedAsset(reason: "无法读取 HLS 离线媒体或时长"): "无法加载本地 HLS 媒体或读取时长。"
         case .corruptedAsset: "离线文件损坏，请重新下载。"
         case .assetMissing: "找不到离线文件。"
         case .persistenceFailed: "本地数据读写失败。"

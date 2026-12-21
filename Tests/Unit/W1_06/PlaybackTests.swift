@@ -105,7 +105,13 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(afterSeek.last?.assetID, asset.id)
         XCTAssertEqual(afterSeek.last?.positionSeconds ?? 0, 12, accuracy: 0.1)
         session.pause()
+        session.handleScenePhaseChange(.inactive)
         session.handleScenePhaseChange(.background)
+        session.handleScenePhaseChange(.active)
+        XCTAssertEqual(session.displayGeneration, 1)
+        XCTAssertTrue(session.player.currentItem === item)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        XCTAssertEqual(session.currentPosition, 12, accuracy: 0.1)
         session.stop()
         await session.waitForPendingWrites()
         let afterClose = await library.values
@@ -153,6 +159,45 @@ final class PlaybackTests: XCTestCase {
             XCTAssertEqual(error as? AppError, .mediaURLExpired)
         }
         XCTAssertNil(session.player.currentItem)
+    }
+
+    @MainActor
+    func testOnlineHistorySurvivesRestartAndOnlyResumesTheSelectedEpisode() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = LocalHistory(defaults: defaults)
+        history.remember("  学生会  ")
+        history.remember("番剧")
+        history.remember("学生会")
+        history.record(makeEpisode(5), title: "示例", position: 130, duration: 1400)
+        history.record(makeEpisode(6), title: "示例", position: 325, duration: 1400)
+        let reopened = LocalHistory(defaults: defaults)
+        XCTAssertEqual(reopened.searches, ["学生会", "番剧"])
+        XCTAssertEqual(reopened.streams.count, 1)
+        let entry = try XCTUnwrap(reopened.streams.first)
+        XCTAssertEqual(entry.resumeAt, 325)
+        XCTAssertTrue(entry.matches(makeEpisode(6)))
+        XCTAssertFalse(entry.matches(makeEpisode(5)))
+        reopened.removeStream(entry)
+        reopened.removeSearch()
+        let cleared = LocalHistory(defaults: defaults)
+        XCTAssertTrue(cleared.searches.isEmpty)
+        XCTAssertTrue(cleared.streams.isEmpty)
+    }
+
+    func testDiagnosticLogCanBeExportedAndClearedWithoutBackendText() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = DeviceLog(directory: directory)
+        let failure = DownloadFailureRecord(stage: .validation, error: .corruptedAsset(reason: "private media name"), updatedAt: Date())
+        log.record(.downloadFailed, value: 301, code: -11800, failure: failure)
+        let report = DeviceLog(directory: directory).report()
+        XCTAssertTrue(report.contains("code=-11800"))
+        XCTAssertTrue(report.contains("离线包校验"))
+        XCTAssertFalse(report.contains("private media name"))
+        try log.clear()
+        XCTAssertFalse(log.report().contains("downloadFailed"))
     }
 
     func testOfflineOnlyQueueRejectsUndownloadedEpisode() {

@@ -46,6 +46,7 @@ struct HLSTaskMetadata: Codable, Sendable, Equatable {
 final class AssetDownloadSessionDelegate: NSObject, AVAssetDownloadDelegate {
     enum Event: Sendable {
         case location(Int, HLSTaskMetadata, URL)
+        case segmentBytes(Int, HLSTaskMetadata, Int64)
         case progress(Int, HLSTaskMetadata, fraction: Double, received: Int64, expected: Int64?)
         case complete(Int, HLSTaskMetadata, AppError?)
         case drained
@@ -77,6 +78,7 @@ final class AssetDownloadSessionDelegate: NSObject, AVAssetDownloadDelegate {
         guard var metadata = HLSTaskMetadata.decode(task.taskDescription) else { return }
         // The process may be relaunched between willDownloadTo and didCompleteWithError.
         metadata.relativeLocation = try? validator.relativeLocation(of: location)
+        DeviceLog.shared.record(.hlsLocation, job: metadata.jobID, code: metadata.relativeLocation == nil ? 0 : 1)
         if let description = try? metadata.encoded() { task.taskDescription = description }
         output.yield(.location(task.taskIdentifier, metadata, location))
     }
@@ -92,6 +94,23 @@ final class AssetDownloadSessionDelegate: NSObject, AVAssetDownloadDelegate {
                     timeRangeExpectedToLoad expected: CMTimeRange, for mediaSelection: AVMediaSelection) {
         report(aggregateAssetDownloadTask, loaded: loaded, expected: expected)
     }
+
+    #if compiler(>=6.2)
+    // HLS can leave the parent task's byte counters at zero. Count only media
+    // response bodies, not playlist requests, redirects, or cached reads.
+    @available(iOS 26.0, *)
+    func urlSession(_ session: URLSession, assetDownloadTask task: AVAssetDownloadTask,
+                    didReceive metricEvent: AVMetricEvent) {
+        guard let segment = metricEvent as? AVMetricHLSMediaSegmentRequestEvent,
+              let resource = segment.mediaResourceRequestEvent, !resource.wasReadFromCache,
+              resource.errorEvent == nil,
+              let transaction = resource.networkTransactionMetrics?.transactionMetrics.last,
+              let response = transaction.response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+              transaction.countOfResponseBodyBytesReceived > 0,
+              let metadata = HLSTaskMetadata.decode(task.taskDescription) else { return }
+        output.yield(.segmentBytes(task.taskIdentifier, metadata, transaction.countOfResponseBodyBytesReceived))
+    }
+    #endif
 
     private func report(_ task: URLSessionTask, loaded: [NSValue], expected: CMTimeRange) {
         guard let metadata = HLSTaskMetadata.decode(task.taskDescription) else { return }
@@ -120,16 +139,34 @@ final class AssetDownloadSessionDelegate: NSObject, AVAssetDownloadDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let metadata = HLSTaskMetadata.decode(task.taskDescription) else { return }
-        let failure: AppError? = error.map { error in
-            switch (error as? URLError)?.code {
-            case .cancelled: return .cancelled
-            case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
-                 .dnsLookupFailed, .dataNotAllowed: return .networkUnavailable
-            case .timedOut: return .sourceTimeout(sourceID: metadata.sourceID)
-            default: return .downloadFailed(reason: "HLS 传输失败")
-            }
+        if let issue = error as NSError? {
+            DeviceLog.shared.record(.hlsTransferError, job: metadata.jobID, code: issue.code,
+                                    cause: (issue.userInfo[NSUnderlyingErrorKey] as? NSError)?.code)
+        } else {
+            DeviceLog.shared.record(.hlsFinished, job: metadata.jobID)
         }
+        let failure = error.map { Self.transferError($0 as NSError, sourceID: metadata.sourceID) }
         output.yield(.complete(task.taskIdentifier, metadata, failure))
+    }
+
+    // AVFoundation can wrap URL loading failures. Preserve the coordinator's bounded
+    // retries without forwarding NSError.userInfo (which can contain signed URLs).
+    static func transferError(_ error: NSError, sourceID: String) -> AppError {
+        var current = error
+        for _ in 0..<8 {
+            if current.domain == NSURLErrorDomain {
+                switch URLError.Code(rawValue: current.code) {
+                case .cancelled: return .cancelled
+                case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+                     .dnsLookupFailed, .dataNotAllowed: return .networkUnavailable
+                case .timedOut: return .sourceTimeout(sourceID: sourceID)
+                default: break
+                }
+            }
+            guard let cause = current.userInfo[NSUnderlyingErrorKey] as? NSError else { break }
+            current = cause
+        }
+        return .hlsTransferFailed(code: error.code, underlyingCode: current === error ? nil : current.code)
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

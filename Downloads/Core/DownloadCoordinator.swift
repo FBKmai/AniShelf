@@ -4,6 +4,7 @@ actor DownloadCoordinator: DownloadCoordinating {
     private let repository: any LibraryRepositoryProtocol
     private let engines: [OfflineAssetType: any TransferEngine]
     private let scheduler: DownloadScheduler
+    private let failureStore: DownloadFailureRecord.Store?
     private let resolver: any MediaResolving
     private let sessions: (any SessionProviding)?
     private let scopeForSource: @Sendable (String) -> SessionScope?
@@ -29,7 +30,7 @@ actor DownloadCoordinator: DownloadCoordinating {
          engines: [any TransferEngine], configuration: DownloadConfiguration = .init(),
          sessions: (any SessionProviding)? = nil,
          scopeForSource: @escaping @Sendable (String) -> SessionScope? = { _ in nil },
-         registry: SourceRegistry? = nil,
+         registry: SourceRegistry? = nil, failureStore: DownloadFailureRecord.Store? = nil,
          network: @escaping @Sendable () async -> AsyncStream<NetworkMonitor.Status> = {
              [monitor = NetworkMonitor()] in await monitor.updates()
          },
@@ -42,6 +43,7 @@ actor DownloadCoordinator: DownloadCoordinating {
         self.sessions = sessions
         self.scopeForSource = scopeForSource
         self.registry = registry
+        self.failureStore = failureStore
         self.network = network
         self.availableBytes = availableBytes
         self.sleep = sleep
@@ -123,6 +125,12 @@ actor DownloadCoordinator: DownloadCoordinating {
         }
         let restored = try await DownloadReconciler(repository: repository, engines: engines, scheduler: scheduler).restore()
         queue = restored.jobs
+        if let failureStore {
+            for i in queue.indices where queue[i].snapshot.state == .failed {
+                let snapshot = queue[i].snapshot
+                queue[i].snapshot.errorMessage = failureStore.restore(snapshot) ?? snapshot.errorMessage
+            }
+        }
         awaitingDelivery = restored.awaitingDelivery
         ready = true
         publish()
@@ -162,6 +170,9 @@ actor DownloadCoordinator: DownloadCoordinating {
     private func save(_ job: DownloadJob, event: TransferEvent? = nil) async throws {
         let i = try index(job.request.jobID)
         try await repository.save(job: job.snapshot, request: job.request, handle: job.handle)
+        if queue[i].snapshot.state == .failed && job.snapshot.state != .failed {
+            failureStore?.remove(job.request.jobID)
+        }
         queue[i] = job
         publish(event ?? .stateChanged(jobID: job.request.jobID, state: job.snapshot.state,
                                        message: job.snapshot.errorMessage))
@@ -345,7 +356,14 @@ actor DownloadCoordinator: DownloadCoordinating {
                 }
                 guard let engine = engines[kind] else { throw AppError.offlineNotSupported(reason: "未安装下载引擎") }
                 job.snapshot.assetType = kind
+                if kind == .nativeHLS {
+                    // A new system task does not inherit the failed attempt's timeline.
+                    job.snapshot.progress = 0
+                    job.snapshot.downloadedBytes = 0
+                    job.snapshot.expectedBytes = nil
+                }
                 job.handle = try await engine.start(request: job.request, ticket: ticket)
+                DeviceLog.shared.record(.downloadStarted, job: id)
             } else if let handle = job.handle, let engine = engines[handle.engineKind] {
                 try await engine.resume(handle)
             } else {
@@ -438,6 +456,7 @@ actor DownloadCoordinator: DownloadCoordinating {
             case .stateChanged(_, let state, _):
                 switch state {
                 case .verifying where job.snapshot.state == .downloading:
+                    DeviceLog.shared.record(.downloadVerifying, job: id, value: job.snapshot.downloadedBytes)
                     try job.transition(to: .verifying)
                     try await save(job)
                 case .waitingForVerification, .waitingForLogin:
@@ -458,13 +477,19 @@ actor DownloadCoordinator: DownloadCoordinating {
                     try await save(job)
                 }
                 // The repository's commit performs commitVerifiedAsset and the completed job write atomically.
-                try await repository.commit(asset: asset, for: job.request)
+                do {
+                    try await repository.commit(asset: asset, for: job.request)
+                } catch {
+                    await recover(job, from: error, stage: .commit)
+                    return
+                }
                 try job.transition(to: .completed)
                 job.handle = nil
                 job.snapshot.progress = 1
                 job.snapshot.downloadedBytes = asset.sizeBytes
                 job.snapshot.expectedBytes = asset.sizeBytes
                 job.snapshot.updatedAt = asset.verifiedAt
+                DeviceLog.shared.record(.downloadSaved, job: id, value: asset.sizeBytes)
                 queue[i] = job
                 publish(event)
             }
@@ -473,7 +498,8 @@ actor DownloadCoordinator: DownloadCoordinating {
         }
     }
 
-    private func recover(_ current: DownloadJob, from failure: any Error) async {
+    private func recover(_ current: DownloadJob, from failure: any Error,
+                         stage: DownloadFailureRecord.Stage? = nil) async {
         var job = current
         let id = job.request.jobID
         let source = job.request.sourceID
@@ -513,8 +539,23 @@ actor DownloadCoordinator: DownloadCoordinating {
                 job.handle = nil
             }
             try job.transition(to: target, message: error.errorDescription)
-            try await save(job, event: target == .failed ? .failed(jobID: id, error: error) : nil)
+            if target == .failed {
+                let phase: DownloadFailureRecord.Stage = switch current.snapshot.state {
+                case .resolving: .resolution
+                case .downloading: .transfer
+                case .verifying: .validation
+                default: .preparation
+                }
+                let record = DownloadFailureRecord(stage: stage ?? phase, error: error, updatedAt: job.snapshot.updatedAt)
+                DeviceLog.shared.record(.downloadFailed, job: id, value: job.snapshot.downloadedBytes, failure: record)
+                job.snapshot.errorMessage = record.liveMessage(for: error)
+                try await save(job, event: .failed(jobID: id, error: error))
+                try? failureStore?.save(record, for: id)
+            } else {
+                try await save(job)
+            }
             if let delay {
+                DeviceLog.shared.record(.downloadRetry, job: id, code: job.snapshot.retryCount)
                 delays[id] = Task { [weak self, sleep] in
                     do { try await sleep(delay) } catch { if Task.isCancelled { return } }
                     await self?.wake(id)

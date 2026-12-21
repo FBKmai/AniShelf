@@ -120,6 +120,7 @@ private struct SettingsContent: View {
                 LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
                 LabeledContent("构建", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")
             }
+            DiagnosticLogSection()
             Section("本机诊断") {
                 LabeledContent("启用的源站", value: "\(model.rules.filter(\.enabled).count) / \(model.rules.count)")
                 LabeledContent("等待清理的源站", value: "\(model.pendingResets.count)")
@@ -131,6 +132,45 @@ private struct SettingsContent: View {
                 if let storage = model.storage {
                     LabeledContent("可用空间", value: StorageManager.formattedBytes(storage.availableDiskBytes))
                 }
+            }
+        }
+    }
+}
+
+private struct DiagnosticLogSection: View {
+    @State private var report: URL?
+    @State private var notice: String?
+    @State private var confirmClear = false
+
+    var body: some View {
+        Section {
+            Button("生成诊断日志", systemImage: "doc.text") {
+                do {
+                    let url = URL.temporaryDirectory.appending(path: "AniShelf-\(UUID().uuidString.prefix(8)).txt")
+                    try DeviceLog.shared.report().write(to: url, atomically: true, encoding: .utf8)
+                    if let report { try? FileManager.default.removeItem(at: report) }
+                    report = url
+                    notice = nil
+                } catch { notice = "日志生成失败，请检查可用空间。" }
+            }
+            if let report {
+                ShareLink(item: report) { Label("分享或存储日志文件", systemImage: "square.and.arrow.up") }
+            }
+            Button("清除日志", role: .destructive) { confirmClear = true }
+            if let notice { Text(notice).foregroundStyle(.secondary) }
+        } header: {
+            Text("诊断日志")
+        } footer: {
+            Text("仅在本机记录最近的播放、下载和封面事件，不含搜索词、片名、播放链接或账号。复现问题后生成文件，再手动分享。")
+        }
+        .confirmationDialog("清除本机诊断日志？", isPresented: $confirmClear) {
+            Button("清除", role: .destructive) {
+                do {
+                    try DeviceLog.shared.clear()
+                    if let report { try? FileManager.default.removeItem(at: report) }
+                    report = nil
+                    notice = "日志已清除。"
+                } catch { notice = "暂时无法清除日志。" }
             }
         }
     }

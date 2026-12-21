@@ -14,7 +14,7 @@ final class AnimeDetailViewModel {
     private let resolver: any MediaResolving
     private let downloads: any DownloadCoordinating
     private let library: any LibraryServicing
-    private let playback: any PlaybackControlling
+    private let playback: PlaybackSession
     private var router: SceneRouter { search.router }
 
     private var loaded: Selection?
@@ -37,7 +37,7 @@ final class AnimeDetailViewModel {
 
     init(search: SearchViewModel, sources: SourceRegistry, resolver: any MediaResolving,
          downloads: any DownloadCoordinating, library: any LibraryServicing,
-         playback: any PlaybackControlling) {
+         playback: PlaybackSession) {
         self.search = search
         self.sources = sources
         self.resolver = resolver
@@ -301,7 +301,8 @@ final class AnimeDetailViewModel {
                         unavailableOffline.insert(episode.id)
                         pruneSelection()
                     }
-                    try await playback.play(ticket: ticket)
+                    guard let detail, let route else { return }
+                    try await playback.play(ticket: ticket, detail: detail, route: route)
                 }
                 guard !Task.isCancelled, selection == target, belongsToRoute(episode) else { return }
                 router.openPlayer(episodeID: episode.episodeID, sourceID: episode.sourceID, routeID: episode.routeID)

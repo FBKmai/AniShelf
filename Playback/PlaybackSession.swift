@@ -26,6 +26,13 @@ final class PlaybackSession: PlaybackControlling {
         set { queue.autoPlayNext = newValue }
     }
 
+    let history: LocalHistory
+    private(set) var displayGeneration = 0
+    @ObservationIgnored private var backgroundItem: UUID?
+    @ObservationIgnored private var resumeOnReturn = false
+    @ObservationIgnored private var lastStreamSave: TimeInterval = 0
+    @ObservationIgnored private var needsDisplayRestore = false
+    @ObservationIgnored private var pendingDisplayAttach = false
     private let tracker: PlaybackProgressTracker
     private let library: (any LibraryServicing)?
     private let assetRoot: URL
@@ -45,7 +52,9 @@ final class PlaybackSession: PlaybackControlling {
 
     init(queue: PlaybackQueue = PlaybackQueue(), library: (any LibraryServicing)? = nil,
          assetRoot: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
-         cookieBridge: (any CookieBridging)? = nil, ticketProvider: TicketProvider? = nil) {
+         cookieBridge: (any CookieBridging)? = nil, history: LocalHistory = LocalHistory(),
+         ticketProvider: TicketProvider? = nil) {
+        self.history = history
         self.queue = queue
         self.library = library
         self.assetRoot = assetRoot
@@ -71,6 +80,12 @@ final class PlaybackSession: PlaybackControlling {
         let ref = ticket.episodeRef
         selection.select(sourceID: ref.sourceID, sourceAnimeID: ref.sourceAnimeID,
                          routeID: ref.routeID, episodeID: ref.episodeID)
+        try await load(selection, ticket: ticket)
+    }
+
+    func play(ticket: MediaTicket, detail: SourceAnimeDetail, route: AnimeRoute) async throws {
+        let selection = try PlaybackQueue(detail: detail, route: route, selected: ticket.episodeRef,
+                                          autoPlayNext: autoPlayNext)
         try await load(selection, ticket: ticket)
     }
 
@@ -105,9 +120,10 @@ final class PlaybackSession: PlaybackControlling {
             let media: AVURLAsset
             if let local {
                 source = .offline(local.id)
-                media = try PlaybackSource.offline(local, root: assetRoot)
+                media = try await PlaybackSource.offline(local, root: assetRoot)
                 // A direct protocol call may have no queue yet. Recover the library UUID
                 // from the canonical work instead of inventing a progress identity.
+                if selection.onlineTitle != nil { selection = PlaybackQueue(autoPlayNext: requested.autoPlayNext) }
                 if selection.currentEpisode == nil, let library,
                    let work = try await library.works().first(where: { $0.canonicalID == local.canonicalAnimeID }) {
                     let episodes = try await library.episodes(workID: work.id)
@@ -135,6 +151,7 @@ final class PlaybackSession: PlaybackControlling {
             errorMessage = nil
             if sourceID == source, let item = player.currentItem, item.status != .failed {
                 queue = selection
+                if !isPlaying { resume() }
                 return
             }
             flushProgress()
@@ -142,8 +159,13 @@ final class PlaybackSession: PlaybackControlling {
             queue = selection
             sourceID = source
             isOfflineAsset = local != nil
-            let saved = currentEpisode.flatMap { tracker.progress(for: $0) }
-            currentPosition = PlaybackProgressTracker.resumePosition(seconds ?? saved?.positionSeconds)
+            if queue.onlineTitle != nil, let episode = currentEpisode {
+                currentPosition = history.streams.first(where: { $0.matches(episode) })?.resumeAt ?? 0
+            } else {
+                let saved = currentEpisode.flatMap { tracker.progress(for: $0) }
+                currentPosition = PlaybackProgressTracker.resumePosition(seconds ?? saved?.positionSeconds)
+            }
+            DeviceLog.shared.record(isOfflineAsset ? .localOpened : .streamOpened, value: Int64(exactly: currentPosition.rounded()))
             let item = AVPlayerItem(asset: media)
             player.replaceCurrentItem(with: item)
             observe(item)
@@ -206,23 +228,54 @@ final class PlaybackSession: PlaybackControlling {
         if finished { flushProgress() }
     }
 
-    func skip(by seconds: Double = 85) async {
-        sample()
-        await seek(to: currentPosition + seconds)
-    }
-
     private func mediaTime(_ seconds: Double) -> CMTime {
         CMTime(seconds: seconds, preferredTimescale: 600)
     }
 
     func handleScenePhaseChange(_ phase: ScenePhase) {
-        if phase == .background { flushProgress() }
+        guard player.currentItem != nil else { return }
+        if phase == .inactive || phase == .background {
+            if backgroundItem == nil {
+                resumeOnReturn = player.timeControlStatus != .paused || isPlaying
+                backgroundItem = itemID
+            }
+            flushProgress()
+            if phase == .background {
+                DeviceLog.shared.record(.background, value: Int64(exactly: currentPosition.rounded()))
+                player.pause()
+                needsDisplayRestore = true
+            }
+        } else if phase == .active {
+            defer { backgroundItem = nil; needsDisplayRestore = false; resumeOnReturn = false }
+            guard backgroundItem == itemID, needsDisplayRestore, errorMessage == nil else { return }
+            DeviceLog.shared.record(.foreground, value: Int64(exactly: currentPosition.rounded()))
+            // Recreate only the video surface, not the AVPlayer, queue, or signed ticket.
+            pendingDisplayAttach = true
+            displayGeneration += 1
+            if resumeOnReturn { resume() }
+        }
+    }
+
+    func displayAttached() {
+        guard pendingDisplayAttach else { return }
+        pendingDisplayAttach = false
+        guard let item = player.currentItem, item.status == .readyToPlay else { return }
+        DeviceLog.shared.record(.displayRebound, value: Int64(exactly: currentPosition.rounded()))
+        if player.timeControlStatus == .paused && seekID == nil {
+            // An already paused item needs to render its current frame on the new surface.
+            player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
     }
 
     func flushProgress() {
         guard let episode = currentEpisode, player.currentItem?.status == .readyToPlay,
               seekID == nil else { return }
         sample()
+        if let title = queue.onlineTitle {
+            lastStreamSave = ProcessInfo.processInfo.systemUptime
+            history.record(episode, title: title, position: currentPosition, duration: duration)
+            return
+        }
         let assetID: UUID?
         if case .offline(let id) = sourceID { assetID = id } else { assetID = nil }
         tracker.save(episode: episode, assetID: assetID, position: currentPosition, duration: duration)
@@ -243,6 +296,10 @@ final class PlaybackSession: PlaybackControlling {
         observations.removeAll()
         clock = nil
         itemID = UUID()
+        backgroundItem = nil
+        needsDisplayRestore = false
+        pendingDisplayAttach = false
+        resumeOnReturn = false
         seekID = nil
         sourceID = nil
         player.pause()
@@ -280,6 +337,9 @@ final class PlaybackSession: PlaybackControlling {
     }
 
     private func playbackFailed() {
+        let error = player.currentItem?.error as NSError?
+        DeviceLog.shared.record(.playbackFailed, value: Int64(exactly: currentPosition.rounded()), code: error?.code,
+                                cause: (error?.userInfo[NSUnderlyingErrorKey] as? NSError)?.code)
         clock = nil
         isPlaying = false
         let failure: AppError = isOfflineAsset ? .corruptedAsset(reason: "Playback failed") : .networkUnavailable
@@ -334,11 +394,14 @@ final class PlaybackSession: PlaybackControlling {
 
     private func startClock() {
         tracker.start()
+        lastStreamSave = ProcessInfo.processInfo.systemUptime
         clock = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in
                 guard let self, self.isPlaying else { return }
                 self.sample()
-                if self.tracker.isDue() { self.flushProgress() }
+                let due = self.queue.onlineTitle == nil ? self.tracker.isDue()
+                    : ProcessInfo.processInfo.systemUptime - self.lastStreamSave >= 5
+                if due { self.flushProgress() }
             }
     }
 }

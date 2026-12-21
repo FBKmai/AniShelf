@@ -9,7 +9,8 @@ struct PlayerScreenView: View {
     let router: SceneRouter
     let workTitle: String?
 
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var interaction = 0
     @State private var browsing = false
     @State private var showingSheet = false
     @State private var controlsVisible = true
@@ -38,7 +39,19 @@ struct PlayerScreenView: View {
                 if canSplit { showingSheet = false } else { browsing = false }
             }
         }
+        .ignoresSafeArea(.container, edges: controlsVisible || browsing ? [] : .all)
         .background(Color.black.ignoresSafeArea())
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+        .task(id: interaction) {
+            guard controlsVisible, !voiceOver, !choosingRate, !browsing, !showingSheet else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !choosingRate, !browsing, !showingSheet, session.errorMessage == nil else { return }
+            withAnimation(.easeOut(duration: 0.18)) { controlsVisible = false }
+        }
+        .onChange(of: choosingRate) { _, _ in interaction += 1 }
+        .onChange(of: browsing) { _, _ in interaction += 1 }
+        .onChange(of: showingSheet) { _, _ in interaction += 1 }
         .sheet(isPresented: $showingSheet) {
             // A presentation has its own safe edges and division origin.
             DuoGeometryReaderView { metrics in
@@ -49,9 +62,6 @@ struct PlayerScreenView: View {
                 }
             }
             .presentationDragIndicator(.hidden)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .inactive || phase == .background { session.flushProgress() }
         }
         .onChange(of: session.errorMessage, initial: true) { _, message in
             guard message != nil else { return }
@@ -110,8 +120,13 @@ struct PlayerScreenView: View {
         ZStack {
             Color.black
             PlayerControllerBridge(session: session)
-                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .id(session.displayGeneration)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .simultaneousGesture(TapGesture().onEnded {
+                    interaction += 1
+                    withAnimation(.easeInOut(duration: 0.15)) { controlsVisible.toggle() }
+                    choosingRate = false
+                })
                 .allowsHitTesting(session.errorMessage == nil)
                 .accessibilityHidden(session.errorMessage != nil)
             if let message = session.errorMessage {
@@ -142,8 +157,8 @@ struct PlayerScreenView: View {
                 HStack(spacing: 4) {
                     iconButton("返回", symbol: "chevron.backward", action: closePlayer)
                     VStack(alignment: .leading, spacing: 2) {
-                        if let workTitle, !workTitle.isEmpty {
-                            Text(workTitle).font(.headline)
+                        if let title = workTitle ?? session.queue.onlineTitle, !title.isEmpty {
+                            Text(title).font(.headline)
                         }
                         Text(session.currentEpisode?.playerTitle ?? router.selectedEpisodeID ?? "正在播放")
                             .font(.subheadline.weight(.medium))
@@ -170,13 +185,6 @@ struct PlayerScreenView: View {
                 } else {
                     transport(canSplit: canSplit, split: split)
                 }
-            } else {
-                HStack {
-                    Spacer()
-                    iconButton("显示番剧控制栏", symbol: "chevron.down") { controlsVisible = true }
-                        .background(.black.opacity(0.5), in: Circle())
-                }
-                Spacer(minLength: 0)
             }
         }
         .buttonStyle(.plain)
@@ -189,19 +197,8 @@ struct PlayerScreenView: View {
         let before = previous.previous()
         let after = next.next()
         return HStack(spacing: 0) {
-            episodeButton(before, previous: true)
-            episodeButton(after, previous: false)
-            Button {
-                Task { await session.skip(by: 85) }
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    Text("跳过片头 +85s").fixedSize().padding(.horizontal, 8)
-                    Text("+85s").minimumScaleFactor(0.7).lineLimit(1)
-                }
-                .frame(minWidth: 44, minHeight: 44)
-            }
-            .accessibilityLabel("跳过片头，快进 85 秒")
-            .disabled(session.player.currentItem == nil || pendingQueue != nil)
+            if let before { episodeButton(before, previous: true) }
+            if let after { episodeButton(after, previous: false) }
             Button { choosingRate = true } label: {
                 Text("\(session.playbackRate.formatted())×")
                     .monospacedDigit().minimumScaleFactor(0.7).lineLimit(1)
