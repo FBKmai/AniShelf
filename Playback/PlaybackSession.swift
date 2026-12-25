@@ -97,6 +97,7 @@ final class PlaybackSession: PlaybackControlling {
         enableSystemMediaIntegration: Bool = false,
         ticketProvider: TicketProvider? = nil
     ) {
+        // Phase 1: initialize all stored properties before touching self or @ObservationTracked setters.
         self.history = history
         self.preferencesStore = preferencesStore
         self.library = library
@@ -108,31 +109,35 @@ final class PlaybackSession: PlaybackControlling {
         var initialQueue = queue
         if let prefs = preferencesStore?.preferences {
             initialQueue.autoPlayNext = prefs.autoPlayNext
-            playbackRate = PlaybackPreferences.clampPlaybackRate(prefs.defaultPlaybackRate)
-            aspectMode = prefs.aspectMode
-            pipController.autoStartFromInline = prefs.autoStartPiP
         }
         self.queue = initialQueue
 
         if let library {
-            tracker = PlaybackProgressTracker { try await library.save(progress: $0) }
+            self.tracker = PlaybackProgressTracker { try await library.save(progress: $0) }
         } else {
-            tracker = PlaybackProgressTracker(write: nil)
+            self.tracker = PlaybackProgressTracker(write: nil)
         }
-        tracker.onFailure = { [weak self] error in self?.errorMessage = error.errorDescription }
-
-        player.allowsExternalPlayback = true
 
         if enableSystemMediaIntegration {
-            let audio = PlaybackAudioSessionController()
-            let nowPlaying = NowPlayingController()
-            nowPlaying.skipIntervalSeconds = preferencesStore?.preferences.doubleTapSeekSeconds ?? 10
-            self.audioSessionController = audio
-            self.nowPlayingController = nowPlaying
-            wireSystemMediaControllers(audio: audio, nowPlaying: nowPlaying)
+            self.audioSessionController = PlaybackAudioSessionController()
+            self.nowPlayingController = NowPlayingController()
         } else {
             self.audioSessionController = nil
             self.nowPlayingController = nil
+        }
+
+        // Phase 2: safe to mutate @ObservationTracked properties and capture [weak self].
+        if let prefs = preferencesStore?.preferences {
+            playbackRate = PlaybackPreferences.clampPlaybackRate(prefs.defaultPlaybackRate)
+            aspectMode = prefs.aspectMode
+            pipController.autoStartFromInline = prefs.autoStartPiP
+        }
+        tracker.onFailure = { [weak self] error in self?.errorMessage = error.errorDescription }
+        player.allowsExternalPlayback = true
+
+        if let audio = audioSessionController, let nowPlaying = nowPlayingController {
+            nowPlaying.skipIntervalSeconds = preferencesStore?.preferences.doubleTapSeekSeconds ?? 10
+            wireSystemMediaControllers(audio: audio, nowPlaying: nowPlaying)
         }
     }
 

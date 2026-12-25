@@ -42,18 +42,22 @@ final class LocalHistory {
     init(defaults: UserDefaults? = nil, fileURL: URL? = nil) {
         self.defaults = defaults
         self.fileURL = fileURL
-        searches = defaults?.stringArray(forKey: Self.searchKey) ?? []
+        self.searches = defaults?.stringArray(forKey: Self.searchKey) ?? []
 
+        let initialStreams: [RecentStream]
+        let initialProgress: [String: EpisodeWatchProgress]
+        let shouldPersistMigrated: Bool
         if let fileURL, let data = try? Data(contentsOf: fileURL),
            let archive = try? JSONDecoder().decode(WatchHistoryArchive.self, from: data) {
-            streams = Array(archive.streams.prefix(Self.maxStreams))
-            episodeProgress = Self.prunedProgress(archive.episodeProgress)
+            initialStreams = Array(archive.streams.prefix(Self.maxStreams))
+            initialProgress = Self.prunedProgress(archive.episodeProgress)
+            shouldPersistMigrated = false
         } else {
             let legacy = defaults?.data(forKey: Self.watchKey)
                 .flatMap { try? JSONDecoder().decode([RecentStream].self, from: $0) } ?? []
-            streams = Array(legacy.prefix(Self.maxStreams))
+            initialStreams = Array(legacy.prefix(Self.maxStreams))
             var seeded: [String: EpisodeWatchProgress] = [:]
-            for entry in streams {
+            for entry in initialStreams {
                 let key = Self.episodeProgressKey(
                     sourceID: entry.sourceID,
                     sourceAnimeID: entry.sourceAnimeID,
@@ -66,10 +70,13 @@ final class LocalHistory {
                     watchedAt: entry.watchedAt
                 )
             }
-            episodeProgress = Self.prunedProgress(seeded)
-            if fileURL != nil && !streams.isEmpty {
-                persistStreams()
-            }
+            initialProgress = Self.prunedProgress(seeded)
+            shouldPersistMigrated = fileURL != nil && !initialStreams.isEmpty
+        }
+        self.streams = initialStreams
+        self.episodeProgress = initialProgress
+        if shouldPersistMigrated {
+            persistStreams()
         }
     }
 
