@@ -7,6 +7,7 @@ final class DeviceLog: Sendable {
     static let shared = DeviceLog()
     enum Event: String, Sendable {
         case launch, streamOpened, localOpened, playbackFailed, background, foreground, displayRebound, videoReady, videoNotReady
+        case pipStarted, pipStopped, routeSwitched, audioInterrupted
         case downloadStarted, downloadVerifying, downloadSaved, downloadFailed, downloadRetry
         case hlsLocation, hlsFinished, hlsTransferError, hlsPackageBytes, hlsMediaLoad, hlsOfflineReady
         case imageHTTP, imageDecodeFailed, imageNetworkFailed

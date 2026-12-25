@@ -14,12 +14,80 @@ struct DuoGeometryReaderView<Content: View>: View {
         GeometryReader { proxy in
             // This reader respects the container safe area. Both the proposed size and
             // the division are local to it; don't inset the resulting panes a second time.
-            content(DuoLayoutPolicy.resolve(
+            let resolved = DuoLayoutPolicy.resolve(
                 size: proxy.size,
                 isRegularWidth: horizontalSizeClass == .regular,
                 division: DuoDivisionReader.read(from: proxy),
                 layoutDirection: layoutDirection
+            )
+            content(resolved.withEnvironment(
+                occlusions: DuoDivisionReader.readOcclusions(from: proxy),
+                windowSafeAreaInsets: proxy.safeAreaInsets
             ))
+        }
+    }
+}
+
+/// Active-fold split container aligned with Apple iPhone Duo HIG: uses native
+/// ArrangementView(.split) on iOS 27.1+ Duo SDK and crease-spaced HStack/VStack on Compat.
+@MainActor
+struct DuoAdaptiveSplitContainer<Primary: View, Secondary: View>: View {
+    let metrics: DuoLayoutMetrics
+    private let primary: Primary
+    private let secondary: Secondary
+
+    init(metrics: DuoLayoutMetrics, @ViewBuilder primary: () -> Primary,
+         @ViewBuilder secondary: () -> Secondary) {
+        self.metrics = metrics
+        self.primary = primary()
+        self.secondary = secondary()
+    }
+
+    var body: some View {
+        #if DUO_SDK
+        if #available(iOS 27.1, *), metrics.division.isActive {
+            ArrangementView {
+                primary
+            } secondary: {
+                secondary
+            }
+            .arrangementViewStyle(.split)
+        } else {
+            fallbackSplit
+        }
+        #else
+        fallbackSplit
+        #endif
+    }
+
+    @ViewBuilder
+    private var fallbackSplit: some View {
+        if let secondaryFrame = metrics.secondaryFrame, !metrics.primaryFrame.isEmpty, !secondaryFrame.isEmpty {
+            if metrics.mode == .halfFoldedHorizontalSplit {
+                let gap = max(0, secondaryFrame.minY - metrics.primaryFrame.maxY)
+                VStack(spacing: gap) {
+                    primary
+                        .frame(maxWidth: .infinity)
+                        .frame(height: metrics.primaryFrame.height)
+                    secondary
+                        .frame(maxWidth: .infinity)
+                        .frame(height: secondaryFrame.height)
+                }
+            } else {
+                let gap = max(0, max(secondaryFrame.minX - metrics.primaryFrame.maxX,
+                                     metrics.primaryFrame.minX - secondaryFrame.maxX))
+                HStack(spacing: gap) {
+                    primary
+                        .frame(width: metrics.primaryFrame.width)
+                        .frame(maxHeight: .infinity)
+                    secondary
+                        .frame(width: secondaryFrame.width)
+                        .frame(maxHeight: .infinity)
+                }
+            }
+        } else {
+            primary
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

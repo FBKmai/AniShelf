@@ -24,4 +24,54 @@ enum DuoDivisionReader {
         let axis: DivisionAxis = rect.height > rect.width ? .vertical : .horizontal
         return ActiveDivisionRegion(isActive: true, axis: axis, rect: rect).clipped(to: size)
     }
+
+    @MainActor
+    static func readOcclusions(from proxy: GeometryProxy) -> [CGRect] {
+        #if DUO_SDK
+        if #available(iOS 27.1, *) {
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            guard !bounds.isEmpty else { return [] }
+            return proxy.reservedRegions(kind: .occlusion).compactMap { reserved in
+                let rect = reserved.frame
+                guard rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
+                      !rect.isEmpty, !rect.isInfinite else { return nil }
+                let clipped = rect.intersection(bounds)
+                return clipped.isEmpty ? nil : clipped
+            }
+        }
+        #endif
+        return []
+    }
+
+    static func occlusionInsets(for occlusions: [CGRect], in size: CGSize) -> EdgeInsets {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            return EdgeInsets()
+        }
+        let bounds = CGRect(origin: .zero, size: size)
+        var top: CGFloat = 0
+        var leading: CGFloat = 0
+        var bottom: CGFloat = 0
+        var trailing: CGFloat = 0
+        for raw in occlusions {
+            guard raw.minX.isFinite, raw.minY.isFinite, raw.maxX.isFinite, raw.maxY.isFinite,
+                  !raw.isEmpty, !raw.isInfinite else { continue }
+            let rect = raw.intersection(bounds)
+            guard !rect.isEmpty else { continue }
+            let distTop = rect.minY
+            let distBottom = size.height - rect.maxY
+            let distLeading = rect.minX
+            let distTrailing = size.width - rect.maxX
+            let nearest = min(distTop, distBottom, distLeading, distTrailing)
+            if nearest == distTop, rect.maxY < size.height * 0.5 {
+                top = max(top, rect.maxY)
+            } else if nearest == distBottom, rect.minY > size.height * 0.5 {
+                bottom = max(bottom, size.height - rect.minY)
+            } else if nearest == distLeading, rect.maxX < size.width * 0.5 {
+                leading = max(leading, rect.maxX)
+            } else if nearest == distTrailing, rect.minX > size.width * 0.5 {
+                trailing = max(trailing, size.width - rect.minX)
+            }
+        }
+        return EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing)
+    }
 }

@@ -7,6 +7,8 @@ struct PlaybackQueue: Sendable {
     var autoPlayNext: Bool
     var allowsStreaming: Bool
     private(set) var onlineTitle: String?
+    private(set) var availableRoutes: [AnimeRoute] = []
+    private(set) var onlineDetail: SourceAnimeDetail?
 
     init(detail: SourceAnimeDetail, route: AnimeRoute, selected: SourceEpisodeReference, autoPlayNext: Bool) throws {
         let workID = UUID()
@@ -22,6 +24,8 @@ struct PlaybackQueue: Sendable {
         }
         self.init(episodes: rows, startingAt: index, autoPlayNext: autoPlayNext, allowsStreaming: true)
         onlineTitle = detail.title
+        onlineDetail = detail
+        availableRoutes = detail.routes.filter { !$0.isWebShareOnly && !$0.episodes.isEmpty }
     }
 
     init(episodes: [LibraryEpisodeDTO] = [], startingAt index: Int = 0,
@@ -33,6 +37,33 @@ struct PlaybackQueue: Sendable {
     }
 
     var currentEpisode: LibraryEpisodeDTO? { currentIndex.map { episodes[$0] } }
+    var currentRouteID: String? { currentEpisode?.routeID }
+    var canSwitchRoute: Bool { availableRoutes.count > 1 && onlineDetail != nil }
+
+    var hasNext: Bool {
+        guard let index = currentIndex, episodes.indices.contains(index + 1) else { return false }
+        return episodes[index + 1].workID == episodes[index].workID
+    }
+
+    var hasPrevious: Bool {
+        guard let index = currentIndex, episodes.indices.contains(index - 1) else { return false }
+        return episodes[index - 1].workID == episodes[index].workID
+    }
+
+    func switchingRoute(to route: AnimeRoute) throws -> PlaybackQueue {
+        guard let detail = onlineDetail, !route.isWebShareOnly, !route.episodes.isEmpty else {
+            throw AppError.unsupportedMedia(reason: "Route unavailable")
+        }
+        let target: SourceEpisodeReference
+        if let number = currentEpisode?.episodeNumber,
+           let matched = route.episodes.first(where: { $0.episodeNumber == number }) {
+            target = matched
+        } else {
+            let clamped = min(max(0, currentIndex ?? 0), route.episodes.count - 1)
+            target = route.episodes[clamped]
+        }
+        return try PlaybackQueue(detail: detail, route: route, selected: target, autoPlayNext: autoPlayNext)
+    }
 
     @discardableResult
     mutating func next() -> LibraryEpisodeDTO? { move(by: 1) }

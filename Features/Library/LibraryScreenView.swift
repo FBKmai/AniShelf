@@ -22,7 +22,18 @@ struct LibraryScreenView: View {
                         .font(.callout).padding(.horizontal)
                 }
                 continueWatching
-                if model.revision == 0 {
+                Picker("番库视图", selection: $model.section) {
+                    Text("离线番库").tag(LibrarySection.offline)
+                    Text(model.watchlist.items.isEmpty ? "追番收藏" : "追番收藏 (\(model.watchlist.items.count))")
+                        .tag(LibrarySection.watchlist)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+
+                if model.section == .watchlist {
+                    WatchlistGridView(model: model)
+                        .padding(.horizontal)
+                } else if model.revision == 0 {
                     if model.loadError == nil {
                         ProgressView("正在读取番库…").frame(maxWidth: .infinity)
                     } else {
@@ -50,6 +61,15 @@ struct LibraryScreenView: View {
             .padding(.vertical)
         }
         .navigationTitle("番库")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    WatchHistoryView(model: model)
+                } label: {
+                    Label("观看历史", systemImage: "clock.arrow.circlepath")
+                }
+            }
+        }
         .searchable(text: $model.keyword, prompt: "搜索本地番剧、别名或来源")
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await model.refresh() }
@@ -92,12 +112,33 @@ struct LibraryScreenView: View {
         return items.sorted { $0.date > $1.date }.filter { seen.insert($0.id).inserted }
     }
 
+    private var recentCardWidth: CGFloat {
+        let paneWidth = metrics.primaryFrame.width
+        if paneWidth > 0 {
+            return min(288, max(216, paneWidth - 48))
+        }
+        return 252
+    }
+
     @ViewBuilder
     private var continueWatching: some View {
         let recent = recentItems
         if !recent.isEmpty && model.keyword.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text("最近观看").font(.title3.bold()).padding(.horizontal)
+                HStack {
+                    Text("最近观看").font(.title3.bold())
+                    Spacer()
+                    NavigationLink {
+                        WatchHistoryView(model: model)
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("查看全部")
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        }
+                        .font(.subheadline)
+                    }
+                }
+                .padding(.horizontal)
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
                         ForEach(recent) { item in
@@ -142,8 +183,8 @@ struct LibraryScreenView: View {
                         .accessibilityLabel("本集观看进度")
                 }
             }
-            .padding()
-            .containerRelativeFrame(.horizontal) { width, _ in min(width * 0.88, metrics.preferredGridColumnWidth * 1.75) }
+            .padding(12)
+            .frame(width: recentCardWidth, alignment: .leading)
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .contentShape(Rectangle())
         }
@@ -155,8 +196,7 @@ struct LibraryScreenView: View {
     }
 
     private func resumeButton(work: LibraryWorkDTO, episode: LibraryEpisodeDTO) -> some View {
-        let preferredWidth = metrics.preferredGridColumnWidth * 1.75
-        return Button {
+        Button {
             Task {
                 do { try await model.play(episode, router: router) }
                 catch {
@@ -179,10 +219,8 @@ struct LibraryScreenView: View {
                     ProgressView(value: episode.watchedFraction).accessibilityLabel("本集观看进度")
                 }
             }
-            .padding()
-            .containerRelativeFrame(.horizontal) { width, _ in
-                min(width * 0.88, preferredWidth)
-            }
+            .padding(12)
+            .frame(width: recentCardWidth, alignment: .leading)
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .contentShape(Rectangle())
         }
@@ -262,7 +300,7 @@ struct LibraryScreenView: View {
                     }
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 135, maximum: 200), spacing: 16)], spacing: 20) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 190), spacing: 12)], spacing: 18) {
                     ForEach(items) { work in
                         Button {
                             router.openDetail(.work(work.id))

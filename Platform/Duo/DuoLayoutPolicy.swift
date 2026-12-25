@@ -13,6 +13,59 @@ struct DuoLayoutMetrics: Sendable, Equatable {
     // Physical coordinates in the GeometryReader. Primary is leading, or top.
     let primaryFrame: CGRect
     let secondaryFrame: CGRect?
+
+    // Hardware occlusions and ambient safe-area insets reported by the hosting GeometryProxy.
+    let occlusions: [CGRect]
+    let windowSafeAreaInsets: EdgeInsets
+
+    init(
+        containerSize: CGSize,
+        safeAreaInsets: EdgeInsets,
+        horizontalSizeClass: Bool,
+        division: ActiveDivisionRegion,
+        mode: DuoLayoutMode,
+        preferredGridColumns: Int,
+        preferredGridColumnWidth: CGFloat,
+        prefersInspector: Bool,
+        primaryFrame: CGRect,
+        secondaryFrame: CGRect?,
+        occlusions: [CGRect] = [],
+        windowSafeAreaInsets: EdgeInsets = EdgeInsets()
+    ) {
+        self.containerSize = containerSize
+        self.safeAreaInsets = safeAreaInsets
+        self.horizontalSizeClass = horizontalSizeClass
+        self.division = division
+        self.mode = mode
+        self.preferredGridColumns = preferredGridColumns
+        self.preferredGridColumnWidth = preferredGridColumnWidth
+        self.prefersInspector = prefersInspector
+        self.primaryFrame = primaryFrame
+        self.secondaryFrame = secondaryFrame
+        self.occlusions = occlusions
+        self.windowSafeAreaInsets = windowSafeAreaInsets
+    }
+
+    var occlusionInsets: EdgeInsets {
+        DuoDivisionReader.occlusionInsets(for: occlusions, in: containerSize)
+    }
+
+    func withEnvironment(occlusions: [CGRect], windowSafeAreaInsets: EdgeInsets) -> Self {
+        Self(
+            containerSize: containerSize,
+            safeAreaInsets: safeAreaInsets,
+            horizontalSizeClass: horizontalSizeClass,
+            division: division,
+            mode: mode,
+            preferredGridColumns: preferredGridColumns,
+            preferredGridColumnWidth: preferredGridColumnWidth,
+            prefersInspector: prefersInspector,
+            primaryFrame: primaryFrame,
+            secondaryFrame: secondaryFrame,
+            occlusions: occlusions,
+            windowSafeAreaInsets: windowSafeAreaInsets
+        )
+    }
 }
 
 extension ActiveDivisionRegion {

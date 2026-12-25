@@ -81,8 +81,25 @@ final class DownloadRowModel: Identifiable {
     }
 }
 
+@MainActor
+struct DownloadWorkSummary: Identifiable {
+    nonisolated let id: String
+    let animeTitle: String
+    let rows: [DownloadRowModel]
+    let completedCount: Int
+    let totalCount: Int
+    let aggregateProgress: Double
+}
+
 @MainActor @Observable
 final class DownloadsViewModel {
+    enum GroupingMode: String, CaseIterable, Sendable, Identifiable {
+        case byStatus = "按状态"
+        case byWork = "按作品"
+
+        var id: String { rawValue }
+    }
+
     private let coordinator: any DownloadCoordinating
     private let library: any LibraryServicing
     private let playback: any PlaybackControlling
@@ -97,8 +114,73 @@ final class DownloadsViewModel {
     private(set) var storageRevision = 0
     private(set) var storageFailed = false
     private(set) var pausableIDs: [UUID] = []
+    var groupingMode: GroupingMode = .byStatus
     @ObservationIgnored private var storageRequest: UUID?
     var notice: String?
+
+    private var allOrderedRows: [DownloadRowModel] {
+        DownloadSection.allCases.flatMap { sections[$0] ?? [] }
+    }
+
+    var resumableIDs: [UUID] {
+        allOrderedRows
+            .filter { DownloadAction.resume.allows($0.job.state) }
+            .map(\.id)
+    }
+
+    var retryableIDs: [UUID] {
+        allOrderedRows
+            .filter { DownloadAction.retry.allows($0.job.state) }
+            .map(\.id)
+    }
+
+    var workSummaries: [DownloadWorkSummary] {
+        let grouped = Dictionary(grouping: allOrderedRows) { $0.job.canonicalAnimeID }
+        let items: [(summary: DownloadWorkSummary, latestCreatedAt: Date)] = grouped.map { canonicalID, groupRows in
+            let sortedRows = groupRows.sorted { lhs, rhs in
+                let leftNumber = lhs.job.episodeNumber
+                let rightNumber = rhs.job.episodeNumber
+                if let leftNumber, let rightNumber, leftNumber.isFinite, rightNumber.isFinite, leftNumber != rightNumber {
+                    return leftNumber < rightNumber
+                }
+                if lhs.job.createdAt != rhs.job.createdAt {
+                    return lhs.job.createdAt < rhs.job.createdAt
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+            let title = sortedRows.first(where: { !$0.job.animeTitle.isEmpty })?.job.animeTitle ?? canonicalID
+            let total = sortedRows.count
+            let completed = sortedRows.filter { $0.job.state == .completed }.count
+            let progressSum = sortedRows.reduce(0.0) { partial, row in
+                if row.job.state == .completed { return partial + 1.0 }
+                let raw = row.job.progress
+                return partial + (raw.isFinite ? min(1, max(0, raw)) : 0)
+            }
+            let aggregate = total > 0 ? min(1, max(0, progressSum / Double(total))) : 0
+            let latestCreated = sortedRows.map(\.job.createdAt).max() ?? .distantPast
+            return (
+                DownloadWorkSummary(
+                    id: canonicalID,
+                    animeTitle: title,
+                    rows: sortedRows,
+                    completedCount: completed,
+                    totalCount: total,
+                    aggregateProgress: aggregate
+                ),
+                latestCreated
+            )
+        }
+        return items.sorted { lhs, rhs in
+            let lhsIncomplete = lhs.summary.completedCount < lhs.summary.totalCount
+            let rhsIncomplete = rhs.summary.completedCount < rhs.summary.totalCount
+            if lhsIncomplete != rhsIncomplete { return lhsIncomplete }
+            if lhs.latestCreatedAt != rhs.latestCreatedAt { return lhs.latestCreatedAt > rhs.latestCreatedAt }
+            let titleOrder = lhs.summary.animeTitle.localizedStandardCompare(rhs.summary.animeTitle)
+            if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+            return lhs.summary.id < rhs.summary.id
+        }
+        .map(\.summary)
+    }
 
     init(coordinator: any DownloadCoordinating, library: any LibraryServicing,
          playback: any PlaybackControlling, sources: SourceRegistry) {
@@ -195,6 +277,14 @@ final class DownloadsViewModel {
 
     func pauseAll() async {
         await perform(.pause, ids: pausableIDs)
+    }
+
+    func resumeAll() async {
+        await perform(.resume, ids: resumableIDs)
+    }
+
+    func retryAllFailed() async {
+        await perform(.retry, ids: retryableIDs)
     }
 
     func clearCompleted() async {

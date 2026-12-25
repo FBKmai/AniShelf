@@ -30,6 +30,8 @@ final class CompositionRoot {
     let covers: CoverCache
     let storage: StorageManager
     let library: LibraryService
+    let playbackPreferences: PlaybackPreferencesStore
+    let watchlist: WatchlistStore
     let libraryModel: LibraryViewModel
     let searchModel: SearchViewModel
     private(set) var detailModel: AnimeDetailViewModel
@@ -85,8 +87,21 @@ final class CompositionRoot {
         // LibraryService owns the reconciler and its removal lock. Never run a second
         // reconciler alongside the lazy first read of the library.
         library = LibraryService(repository: repository, covers: covers)
-        let history = LocalHistory(defaults: isolated ? nil : .standard)
-        playback = PlaybackSession(library: library, assetRoot: paths.support, cookieBridge: bridge, history: history) {
+        playbackPreferences = PlaybackPreferencesStore(defaults: isolated ? nil : .standard)
+        watchlist = WatchlistStore(fileURL: isolated ? nil : paths.support.appending(path: "Watchlist.v1.json"))
+        let history = LocalHistory(
+            defaults: isolated ? nil : .standard,
+            fileURL: isolated ? nil : paths.support.appending(path: "WatchHistory.v1.json")
+        )
+        playback = PlaybackSession(
+            library: library,
+            assetRoot: paths.support,
+            cookieBridge: bridge,
+            history: history,
+            preferencesStore: playbackPreferences,
+            covers: covers,
+            enableSystemMediaIntegration: !isolated
+        ) {
             [sources, resolver] episode in
             guard let source = await sources.provider(for: episode.sourceID) else {
                 throw AppError.sourceUnavailable(sourceID: episode.sourceID, reason: "来源已停用")
@@ -111,12 +126,31 @@ final class CompositionRoot {
                 if isolated { return AsyncStream { $0.finish() } }
                 return await network.updates()
             })
-        libraryModel = LibraryViewModel(service: library, playback: playback, sources: sources, resolver: resolver)
+        libraryModel = LibraryViewModel(
+            service: library,
+            playback: playback,
+            sources: sources,
+            resolver: resolver,
+            watchlist: watchlist
+        )
         searchModel = SearchViewModel(router: router, search: sources, history: history)
-        detailModel = AnimeDetailViewModel(search: searchModel, sources: sources, resolver: resolver,
-            downloads: downloads, library: library, playback: playback)
+        detailModel = AnimeDetailViewModel(
+            search: searchModel,
+            sources: sources,
+            resolver: resolver,
+            downloads: downloads,
+            library: library,
+            playback: playback,
+            watchlist: watchlist
+        )
         downloadsModel = DownloadsViewModel(coordinator: downloads, library: library, playback: playback, sources: sources)
-        settingsModel = SettingsViewModel(sessions: sessions, library: library, downloads: configuration) { value in
+        settingsModel = SettingsViewModel(
+            sessions: sessions,
+            library: library,
+            downloads: configuration,
+            playbackPreferences: playbackPreferences,
+            history: history
+        ) { value in
             guard !isolated, let data = try? JSONEncoder().encode(value) else { return }
             UserDefaults.standard.set(data, forKey: Self.preferencesKey)
         }
@@ -150,8 +184,15 @@ final class CompositionRoot {
         guard lastRules != nil, lastRules != rules else { return }
         // Detail caches by anime ID, which can survive a domain or account-origin change.
         detailModel.cancelPlaybackRequest()
-        detailModel = AnimeDetailViewModel(search: searchModel, sources: sources, resolver: resolver,
-            downloads: downloads, library: library, playback: playback)
+        detailModel = AnimeDetailViewModel(
+            search: searchModel,
+            sources: sources,
+            resolver: resolver,
+            downloads: downloads,
+            library: library,
+            playback: playback,
+            watchlist: watchlist
+        )
         if !router.searchQuery.isEmpty { searchModel.synchronizeQuery(force: true) }
     }
 

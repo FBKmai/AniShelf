@@ -9,35 +9,55 @@ struct DownloadsScreenView: View {
     @Environment(\.duoLayoutMetrics) private var metrics
     @State private var confirmClear = false
     @State private var expandedID: UUID?
+    @State private var collapsedWorkIDs: Set<String> = []
 
     private var split: Bool { ShellPanes(metrics).secondary != nil }
 
     var body: some View {
+        @Bindable var bindableModel = model
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 DownloadStorageBar(model: model)
+                if !model.resumableIDs.isEmpty || !model.retryableIDs.isEmpty {
+                    quickActionBar
+                }
                 if !model.loaded {
                     ProgressView("正在读取下载队列").frame(maxWidth: .infinity)
                 } else if model.sections.isEmpty {
                     ContentUnavailableView("暂无下载任务", systemImage: "arrow.down.circle",
                         description: Text("在作品详情中选择剧集即可添加下载。"))
                 } else {
-                    ForEach(DownloadSection.allCases, id: \.self) { section in
-                        if let rows = model.sections[section] {
-                            Section {
-                                ForEach(rows) { row in
-                                    card(row)
+                    Picker("分组方式", selection: $bindableModel.groupingMode) {
+                        ForEach(DownloadsViewModel.GroupingMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel("下载列表分组方式")
+
+                    switch model.groupingMode {
+                    case .byStatus:
+                        ForEach(DownloadSection.allCases, id: \.self) { section in
+                            if let rows = model.sections[section] {
+                                Section {
+                                    ForEach(rows) { row in
+                                        card(row)
+                                    }
+                                } header: {
+                                    HStack {
+                                        Text(section.rawValue).font(.headline)
+                                        Text(rows.count, format: .number)
+                                            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                    .padding(.top, 6)
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityAddTraits(.isHeader)
                                 }
-                            } header: {
-                                HStack {
-                                    Text(section.rawValue).font(.headline)
-                                    Text(rows.count, format: .number)
-                                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                                }
-                                .padding(.top, 6)
-                                .accessibilityElement(children: .combine)
-                                .accessibilityAddTraits(.isHeader)
                             }
+                        }
+                    case .byWork:
+                        ForEach(model.workSummaries) { summary in
+                            workGroupCard(summary)
                         }
                     }
                 }
@@ -54,6 +74,15 @@ struct DownloadsScreenView: View {
                         Task { await model.pauseAll() }
                     }
                     .disabled(model.pausableIDs.isEmpty || !model.pending.isEmpty)
+                    Button("全部继续", systemImage: "play.circle") {
+                        Task { await model.resumeAll() }
+                    }
+                    .disabled(model.resumableIDs.isEmpty || !model.pending.isEmpty)
+                    Button("全部重试失败", systemImage: "arrow.clockwise.circle") {
+                        Task { await model.retryAllFailed() }
+                    }
+                    .disabled(model.retryableIDs.isEmpty || !model.pending.isEmpty)
+                    Divider()
                     Button("清除已完成记录", systemImage: "list.bullet.rectangle", role: .destructive) {
                         confirmClear = true
                     }
@@ -106,9 +135,98 @@ struct DownloadsScreenView: View {
         router.selectedAggregatedGroupID = searchSelection
     }
 
-    private func card(_ row: DownloadRowModel) -> some View {
+    private var quickActionBar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                quickActionPills
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                quickActionPills
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var quickActionPills: some View {
+        if !model.resumableIDs.isEmpty {
+            Button {
+                Task { await model.resumeAll() }
+            } label: {
+                Label("全部继续 (\(model.resumableIDs.count))", systemImage: "play.fill")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .disabled(!model.pending.isEmpty)
+        }
+        if !model.retryableIDs.isEmpty {
+            Button {
+                Task { await model.retryAllFailed() }
+            } label: {
+                Label("全部重试失败 (\(model.retryableIDs.count))", systemImage: "arrow.clockwise")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .disabled(!model.pending.isEmpty)
+        }
+    }
+
+    private func workGroupCard(_ summary: DownloadWorkSummary) -> some View {
+        let isExpanded = Binding<Bool>(
+            get: { !collapsedWorkIDs.contains(summary.id) },
+            set: { expanded in
+                if expanded {
+                    collapsedWorkIDs.remove(summary.id)
+                } else {
+                    collapsedWorkIDs.insert(summary.id)
+                }
+            }
+        )
+        return DisclosureGroup(isExpanded: isExpanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(summary.rows) { row in
+                    card(row, nested: true)
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(summary.animeTitle)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                    Text("已完成 \(summary.completedCount) / \(summary.totalCount) 集")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                ProgressView(value: summary.aggregateProgress, total: 1)
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel("作品总下载进度")
+            }
+            .padding(.vertical, 2)
+        }
+        .padding(14)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func card(_ row: DownloadRowModel, nested: Bool = false) -> some View {
         let highlighted = split && model.selected?.id == row.id
         let expanded = !split && expandedID == row.id
+        let radius: CGFloat = nested ? 12 : 16
+        let fill = nested ? Color(uiColor: .tertiarySystemGroupedBackground)
+                          : Color(uiColor: .secondarySystemGroupedBackground)
         return VStack(alignment: .leading, spacing: 12) {
             Button {
                 model.select(row)
@@ -137,10 +255,10 @@ struct DownloadsScreenView: View {
             DownloadControls(model: model, row: row)
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(fill, in: RoundedRectangle(cornerRadius: radius))
         .overlay {
             if highlighted {
-                RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor, lineWidth: 2)
+                RoundedRectangle(cornerRadius: radius).strokeBorder(Color.accentColor, lineWidth: 2)
                     .allowsHitTesting(false)
             }
         }
@@ -180,10 +298,16 @@ private struct DownloadHeading: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(job.animeTitle).font(.headline)
-            Text(episode).font(.subheadline)
+            Text(job.animeTitle)
+                .font(.headline)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(episode)
+                .font(.subheadline)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
-                HStack { source; route }.fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: 6) { source; route }
                 VStack(alignment: .leading, spacing: 6) { source; route }
             }
             .font(.caption)
@@ -201,11 +325,19 @@ private struct DownloadHeading: View {
     }
 
     private var source: some View {
-        Text(job.sourceName).fontWeight(.medium).padding(.horizontal, 8).padding(.vertical, 4)
+        Text(job.sourceName)
+            .fontWeight(.medium)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
             .background(.quaternary, in: Capsule())
     }
     private var route: some View {
-        Label(job.routeName, systemImage: "captions.bubble").foregroundStyle(.secondary)
+        Label(job.routeName, systemImage: "captions.bubble")
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
     }
 }
 
@@ -219,16 +351,23 @@ private struct TransferProgress: View {
         let fraction = job.progress.isFinite ? min(1, max(0, job.progress)) : 0
         let unknown = job.state == .downloading && fraction == 0 && (job.expectedBytes ?? 0) <= 0
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
+            HStack(spacing: 8) {
                 Label(status.title, systemImage: status.symbol)
-                    .foregroundStyle(status.tint).fontWeight(.medium)
-                Spacer()
+                    .foregroundStyle(status.tint)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
                 if !unknown {
-                    if job.assetType == .nativeHLS && job.state != .completed {
-                        Text("分段进度 \(fraction, format: .percent.precision(.fractionLength(0)))")
-                    } else {
-                        Text(fraction, format: .percent.precision(.fractionLength(0)))
+                    Group {
+                        if job.assetType == .nativeHLS && job.state != .completed {
+                            Text("分段进度 \(fraction, format: .percent.precision(.fractionLength(0)))")
+                        } else {
+                            Text(fraction, format: .percent.precision(.fractionLength(0)))
+                        }
                     }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 }
             }
             ProgressView(value: unknown ? nil : fraction, total: 1)
@@ -248,22 +387,30 @@ private struct TransferProgress: View {
         let job = row.job
         let written = downloadSize(job.downloadedBytes)
         let total = job.expectedBytes.flatMap { $0 > 0 ? downloadSize($0) : nil }
-        if job.assetType == .nativeHLS && job.downloadedBytes == 0 {
-            Text("HLS · 按视频时长计进度")
-        } else if job.assetType == .nativeHLS && total == nil {
-            Text("已接收 \(written)")
-        } else {
-            Text("\(written) / \(total ?? "总量未知")")
+        Group {
+            if job.assetType == .nativeHLS && job.downloadedBytes == 0 {
+                Text("HLS · 按视频时长计进度")
+            } else if job.assetType == .nativeHLS && total == nil {
+                Text("已接收 \(written)")
+            } else {
+                Text("\(written) / \(total ?? "总量未知")")
+            }
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
     }
 
     @ViewBuilder private var speed: some View {
         if row.job.state == .downloading && (row.job.assetType != .nativeHLS || row.job.downloadedBytes > 0) {
-            if let rate = row.bytesPerSecond {
-                Text("约 \(downloadSize(rate))/秒")
-            } else {
-                Text("速度待测")
+            Group {
+                if let rate = row.bytesPerSecond {
+                    Text("约 \(downloadSize(rate))/秒")
+                } else {
+                    Text("速度待测")
+                }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         }
     }
 }

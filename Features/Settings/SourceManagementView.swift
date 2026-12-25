@@ -16,7 +16,9 @@ struct SourceManagementView: View {
                 Button("导入 JSON / Kazumi 规则", systemImage: "square.and.arrow.down") { importing = true }
                 if model.editing { ProgressView("正在更新…") }
                 if let message = model.notice {
-                    Label(message, systemImage: "exclamationmark.triangle").font(.callout)
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
                     Button("重新加载") { model.notice = nil; Task { await model.load() } }
                 }
             } footer: { Text("按优先级从高到低排列。请先核实站点及域名，再启用来源。") }
@@ -51,18 +53,33 @@ struct SourceManagementView: View {
             Task { await model.setEnabled(value, rule: rule) }
         })) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(rule.displayName).font(.headline)
+                Text(rule.displayName)
+                    .font(.headline)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("\(rule.adapterType == .kazumiAPISubset ? "用户导入" : "内置") · 优先级 \(rule.priority)")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .disabled(pending || rule.searchEndpoint == nil)
-        Text(verbatim: rule.baseURL).font(.callout.monospaced()).textSelection(.enabled)
+        Text(verbatim: rule.baseURL)
+            .font(.callout.monospaced())
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
             .environment(\.layoutDirection, .leftToRight)
         if pending {
             Button("未完成安全清理，点此重试", systemImage: "lock.trianglebadge.exclamationmark") { cleanup = rule }
         } else {
-            if rule.searchEndpoint == nil { Text("此模板缺少搜索端点，暂不能启用。").font(.footnote) }
+            if rule.searchEndpoint == nil {
+                Text("此模板缺少搜索端点，暂不能启用。")
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button("编辑 HTTPS 域名", systemImage: "pencil") { editingDomain = rule }
         }
         HStack {
@@ -93,7 +110,14 @@ private struct DomainEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("原地址") { Text(verbatim: rule.baseURL).font(.callout.monospaced()) }
+                Section("原地址") {
+                    Text(verbatim: rule.baseURL)
+                        .font(.callout.monospaced())
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .environment(\.layoutDirection, .leftToRight)
+                }
                 Section {
                     TextField("https://example.org", text: $address).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()

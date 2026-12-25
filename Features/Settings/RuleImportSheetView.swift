@@ -118,9 +118,22 @@ struct RuleImportSheetView: View {
         if item.isSafe {
             Section("规则预览") {
                 LabeledContent("源站", value: item.rule.displayName)
-                Text(verbatim: item.rule.baseURL).font(.callout.monospaced())
+                Text(verbatim: item.rule.baseURL)
+                    .font(.callout.monospaced())
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
                     .environment(\.layoutDirection, .leftToRight)
-                LabeledContent("支持的能力", value: capabilities(item.supportedCapabilities))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("支持的能力")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    let summary = capabilities(item.supportedCapabilities)
+                    Text(summary.isEmpty ? "无" : summary)
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
             }
         } else {
             Section("已拒绝") {

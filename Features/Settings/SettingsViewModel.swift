@@ -14,6 +14,7 @@ extension RuleCatalog: SettingsRuleCatalog {}
 
 enum SettingsCategory: String, CaseIterable {
     case accounts = "网站账户与自动登录"
+    case playback = "播放设置"
     case sources = "源站与规则管理"
     case downloads = "下载与存储设置"
     case about = "关于与诊断"
@@ -21,6 +22,7 @@ enum SettingsCategory: String, CaseIterable {
     var symbol: String {
         switch self {
         case .accounts: "person.badge.key"
+        case .playback: "play.rectangle.on.rectangle"
         case .sources: "globe"
         case .downloads: "internaldrive"
         case .about: "info.circle"
@@ -31,6 +33,8 @@ enum SettingsCategory: String, CaseIterable {
 @MainActor @Observable
 final class SettingsViewModel {
     let accounts: AccountsViewModel
+    let playbackPreferences: PlaybackPreferencesStore
+    let history: LocalHistory
     private let catalog: any SettingsRuleCatalog
     private let library: any LibraryServicing
     private let saveDownloads: @MainActor (DownloadConfiguration) -> Void
@@ -47,11 +51,19 @@ final class SettingsViewModel {
     }
     private var revision = 0
 
-    init(sessions: AccountSessions, library: any LibraryServicing, downloads: DownloadConfiguration,
-         saveDownloads: @escaping @MainActor (DownloadConfiguration) -> Void) {
+    init(
+        sessions: AccountSessions,
+        library: any LibraryServicing,
+        downloads: DownloadConfiguration,
+        playbackPreferences: PlaybackPreferencesStore? = nil,
+        history: LocalHistory? = nil,
+        saveDownloads: @escaping @MainActor (DownloadConfiguration) -> Void
+    ) {
         self.accounts = AccountsViewModel(sessions: sessions)
         self.catalog = sessions.catalog
         self.library = library
+        self.playbackPreferences = playbackPreferences ?? PlaybackPreferencesStore()
+        self.history = history ?? LocalHistory()
         self.saveDownloads = saveDownloads
         self.downloads = downloads
     }

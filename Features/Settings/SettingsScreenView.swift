@@ -105,6 +105,7 @@ private struct SettingsContent: View {
         Group {
             switch category {
             case .accounts: AccountDetail(model: model.accounts)
+            case .playback: PlaybackPreferencesView(model: model)
             case .sources: SourceManagementView(model: model)
             case .downloads: DownloadPreferences(model: model)
             case .about: about
@@ -184,15 +185,31 @@ private struct DownloadPreferences: View {
         Form {
             Section {
                 Toggle("仅在 Wi-Fi 下下载", isOn: $model.downloads.wifiOnly)
-                Stepper("同时下载：\(model.downloads.maxConcurrentJobs)", value: $model.downloads.maxConcurrentJobs, in: 1...6)
-                    .onChange(of: model.downloads.maxConcurrentJobs) { _, count in
-                        if model.downloads.maxConcurrentPerSource > count { model.downloads.maxConcurrentPerSource = count }
-                    }
-                Stepper("每站并发：\(model.downloads.maxConcurrentPerSource)", value: $model.downloads.maxConcurrentPerSource,
-                        in: 1...max(1, model.downloads.maxConcurrentJobs))
-                Stepper("自动重试：\(model.downloads.maxAutoRetries) 次", value: $model.downloads.maxAutoRetries, in: 0...5)
-                Stepper("预留空间：\(StorageManager.formattedBytes(model.downloads.minimumFreeDiskBytes))",
-                        value: $model.downloads.minimumFreeDiskBytes, in: 536_870_912...10_737_418_240, step: 536_870_912)
+                Stepper(value: $model.downloads.maxConcurrentJobs, in: 1...6) {
+                    Text("同时下载：\(model.downloads.maxConcurrentJobs)")
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .onChange(of: model.downloads.maxConcurrentJobs) { _, count in
+                    if model.downloads.maxConcurrentPerSource > count { model.downloads.maxConcurrentPerSource = count }
+                }
+                Stepper(value: $model.downloads.maxConcurrentPerSource,
+                        in: 1...max(1, model.downloads.maxConcurrentJobs)) {
+                    Text("每站并发：\(model.downloads.maxConcurrentPerSource)")
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Stepper(value: $model.downloads.maxAutoRetries, in: 0...5) {
+                    Text("自动重试：\(model.downloads.maxAutoRetries) 次")
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Stepper(value: $model.downloads.minimumFreeDiskBytes,
+                        in: 536_870_912...10_737_418_240, step: 536_870_912) {
+                    Text("预留空间：\(StorageManager.formattedBytes(model.downloads.minimumFreeDiskBytes))")
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } header: { Text("下载策略") } footer: { Text("已在传输的任务不会因更改配置而中断。") }
             Section("本机存储") {
                 if let summary = model.storage {

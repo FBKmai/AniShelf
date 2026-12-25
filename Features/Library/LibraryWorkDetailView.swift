@@ -17,13 +17,23 @@ private struct LibraryWorkContent: View {
     let workID: UUID
     let model: LibraryViewModel
     @Environment(SceneRouter.self) private var router
+    @Environment(\.duoLayoutMetrics) private var metrics
     @Environment(\.scenePhase) private var phase
     @State private var episodes: [LibraryEpisodeDTO]?
     @State private var episodeError = false
     @State private var removal: LibraryRemoval?
     @State private var actionError: String?
+    @State private var sortAscending = true
 
     private var work: LibraryWorkDTO? { model.works.first { $0.id == workID } }
+    private var orderedEpisodes: [LibraryEpisodeDTO] {
+        guard let episodes else { return [] }
+        return sortAscending ? episodes : episodes.reversed()
+    }
+    private var primaryPlayEpisode: LibraryEpisodeDTO? {
+        if let next = model.watchStatus[workID]?.next { return next }
+        return episodes?.first { $0.playableAsset != nil }
+    }
 
     var body: some View {
         Group {
@@ -32,18 +42,32 @@ private struct LibraryWorkContent: View {
                     Section {
                         header(work)
                     }
-                    Section("离线剧集") {
+                    Section {
                         if episodeError {
                             Button("剧集读取失败，点按重试") { Task { await loadEpisodes() } }
                         } else if let episodes {
                             if episodes.isEmpty {
                                 Text("暂无离线剧集").foregroundStyle(.secondary)
                             }
-                            ForEach(episodes) { episode in
+                            ForEach(orderedEpisodes) { episode in
                                 episodeRow(episode, work: work)
                             }
                         } else {
                             ProgressView("正在读取剧集…")
+                        }
+                    } header: {
+                        HStack {
+                            Text("离线剧集")
+                            Spacer()
+                            if let episodes, episodes.count > 1 {
+                                Button {
+                                    sortAscending.toggle()
+                                } label: {
+                                    Label(sortAscending ? "正序" : "倒序", systemImage: "arrow.up.arrow.down")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .textCase(nil)
+                            }
                         }
                     }
                 }
@@ -100,19 +124,55 @@ private struct LibraryWorkContent: View {
     }
 
     private func header(_ work: LibraryWorkDTO) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let split = ShellPanes(metrics).secondary != nil
+        let isFollowed = model.isInWatchlist(work: work)
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 14) {
                 LibraryCover(work: work, covers: model.covers)
-                    .containerRelativeFrame(.horizontal) { width, _ in width * 0.28 }
+                    .frame(width: split ? 100 : 88)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(work.title).font(.headline)
+                    Text(work.title).font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text("已下载 \(work.downloadedEpisodeCount) 集")
                     Text(StorageManager.formattedBytes(model.size(of: work))).monospacedDigit()
                     if !work.sourceIDs.isEmpty {
-                        Text(work.sourceIDs.joined(separator: " · ")).foregroundStyle(.secondary)
+                        Text(work.sourceIDs.joined(separator: " · "))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
                 }
                 .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 10) {
+                if let target = primaryPlayEpisode {
+                    let hasProgress = target.progress != nil && target.progress?.isCompleted != true
+                    Button {
+                        Task {
+                            do { try await model.play(target, router: router) }
+                            catch { actionError = "无法离线播放，请检查文件或重新下载。" }
+                        }
+                    } label: {
+                        Label(
+                            hasProgress ? "继续观看 · \(target.playerTitle)" : "立即播放 · \(target.playerTitle)",
+                            systemImage: "play.fill"
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isBusy)
+                }
+                Button {
+                    Task { await model.toggleFavorite(for: work, firstEpisode: episodes?.first) }
+                } label: {
+                    Label(isFollowed ? "已追番" : "追番", systemImage: isFollowed ? "heart.fill" : "heart")
+                        .lineLimit(1)
+                        .frame(minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .tint(isFollowed ? .pink : nil)
+                .disabled(model.isBusy)
             }
             if let synopsis = work.synopsis, !synopsis.isEmpty {
                 Text(synopsis).font(.callout).foregroundStyle(.secondary)
@@ -157,10 +217,22 @@ private struct LibraryWorkContent: View {
                     Text(episode.title).font(.headline)
                     Text("\(episode.sourceID) · \(episode.routeName)")
                         .font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        downloadStatus(episode)
-                        if let asset = episode.asset, !asset.isMissing {
-                            Text(StorageManager.formattedBytes(asset.sizeBytes)).monospacedDigit()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            downloadStatus(episode).lineLimit(1)
+                            if let asset = episode.asset, !asset.isMissing {
+                                Text(StorageManager.formattedBytes(asset.sizeBytes))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            downloadStatus(episode).lineLimit(1)
+                            if let asset = episode.asset, !asset.isMissing {
+                                Text(StorageManager.formattedBytes(asset.sizeBytes))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
                         }
                     }
                     .font(.caption).foregroundStyle(.secondary)

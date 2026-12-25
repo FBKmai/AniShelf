@@ -20,14 +20,21 @@ struct AccountEditorView: View {
     var body: some View {
         Form {
             Section("信任身份") {
-                LabeledContent("站点名称", value: account.displayName)
+                adaptiveDetailRow("站点名称", value: account.displayName)
                 VStack(alignment: .leading, spacing: 6) {
                     Label("绑定 HTTPS 域名", systemImage: "lock.fill").font(.subheadline)
-                    Text(verbatim: account.origin).font(.body.monospaced()).textSelection(.enabled)
+                    Text(verbatim: account.origin)
+                        .font(.body.monospaced())
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                         .environment(\.layoutDirection, .leftToRight)
                 }
-                LabeledContent("会话状态", value: account.sessionStatus.accountTitle)
-                if let date = account.lastVerifiedAt { LabeledContent("上次验证", value: date.formatted()) }
+                adaptiveDetailRow("会话状态", value: account.sessionStatus.accountTitle)
+                if let date = account.lastVerifiedAt {
+                    adaptiveDetailRow("上次验证", value: date.formatted())
+                }
                 if readFailed { Text("无法读取 Keychain，请解锁后重新打开。") }
             }
             if hasProfile { loginFields }
@@ -93,7 +100,7 @@ struct AccountEditorView: View {
         Section("登录信息") {
             TextField("用户名", text: $draft.username).textContentType(.username)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
-            SecureField(account.savePasswordEnabled ? "密码（留空沿用已保存密码）" : "密码", text: $draft.password)
+            SecureField(account.savePasswordEnabled ? "密码（留空沿用）" : "密码", text: $draft.password)
                 .textContentType(.password).privacySensitive()
             Toggle("保存密码至 Keychain", isOn: $draft.savePassword)
                 .onChange(of: draft.savePassword) { _, enabled in if !enabled { draft.autoRelogin = false } }
@@ -114,6 +121,26 @@ struct AccountEditorView: View {
         } header: { Text("高级选项") } footer: {
             Text("默认仅在设备解锁时可读取凭据。开启后使用 AfterFirstUnlockThisDeviceOnly，重启并首次解锁后，即使再次锁屏，本机也可读取凭据。这会放宽保护，不保证 iOS 在后台唤醒应用。更改需保存后生效。")
         }
+    }
+
+    private func adaptiveDetailRow(_ title: String, value: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            LabeledContent(title) {
+                Text(value)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func run(_ action: AccountsViewModel.Action) {

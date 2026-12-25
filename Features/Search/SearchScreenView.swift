@@ -102,18 +102,17 @@ struct SearchScreenView: View {
                     .accessibilityLabel(hasText ? "清空搜索" : "收起键盘")
                 }
             }
-            Button {
-                if model.isSearching { model.cancel() } else { model.synchronizeQuery(force: true) }
-            } label: {
-                Group {
-                    if model.isSearching { Text("停止") } else { Image(systemName: "arrow.clockwise") }
+            if hasText {
+                Button {
+                    if model.isSearching { model.cancel() } else { model.synchronizeQuery(force: true) }
+                } label: {
+                    Group {
+                        if model.isSearching { Text("停止").lineLimit(1) } else { Image(systemName: "arrow.clockwise") }
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
                 }
-                .frame(width: 44, height: 44)
+                .accessibilityLabel(model.isSearching ? "停止" : "重新搜索")
             }
-            .accessibilityLabel(model.isSearching ? "停止" : "重新搜索")
-            .opacity(hasText ? 1 : 0)
-            .disabled(!hasText)
-            .accessibilityHidden(!hasText)
         }
     }
 
@@ -199,9 +198,8 @@ struct SearchScreenView: View {
                                            remarks: match?.remarks) {
                         Text(info).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) { badges(ids) }.fixedSize()
-                        VStack(alignment: .leading, spacing: 4) { badges(ids) }
+                    FlowLayout(spacing: 6) {
+                        badges(ids)
                     }
                 }
                 Spacer(minLength: 0)
@@ -227,6 +225,7 @@ struct SearchScreenView: View {
     private func badges(_ ids: [String]) -> some View {
         ForEach(ids, id: \.self) { id in
             Text(model.sourceName(id)).font(.caption.weight(.medium))
+                .lineLimit(1)
                 .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(Color.accentColor.opacity(0.12), in: Capsule())

@@ -1,119 +1,203 @@
 import SwiftUI
 
-/// The window owns the router and playback session. Feature builders inherit both the
-/// router and the current Duo metrics; the challenge builder supplies the scoped WebChallengeView.
+/// The window owns the router and playback session. TabView stays at the unclipped root
+/// per Apple iPhone Duo HIG; flat/unfolded uses NavigationSplitView, and active physical
+/// folds use DuoAdaptiveSplitContainer (ArrangementView on iOS 27.1+ Duo SDK).
 @MainActor
-struct AdaptiveShellView<Root: View, Detail: View, Companion: View, Challenge: View>: View {
+struct AdaptiveShellView<Root: View, Detail: View, Companion: View, Challenge: View, MiniPlayer: View>: View {
     @Bindable var router: SceneRouter
     let playback: PlaybackSession
     @ViewBuilder let root: @MainActor (AppTab) -> Root
     @ViewBuilder let detail: @MainActor (ShellRoute) -> Detail
     @ViewBuilder let playerCompanion: @MainActor () -> Companion
     @ViewBuilder let challenge: @MainActor (ChallengeRequest) -> Challenge
+    @ViewBuilder let miniPlayer: @MainActor () -> MiniPlayer
 
-    var body: some View {
-        DuoGeometryReaderView { metrics in
-            let panes = ShellPanes(metrics)
-            ZStack {
-                if panes.secondary == nil && !metrics.division.isActive {
-                    // Let the system tab and navigation controllers lay out the full safe proposal.
-                    tabs(split: false)
-                } else {
-                    // An edge crease can leave just one usable, off-center pane.
-                    tabs(split: panes.secondary != nil)
-                        .modifier(ShellPane(rect: panes.primary))
-                }
-                if let secondary = panes.secondary {
-                    NavigationStack {
-                        if let route = router.navigationPath.last {
-                            detail(route)
-                        } else {
-                            ContentUnavailableView("请选择项目", systemImage: "sidebar.leading")
-                        }
-                    }
-                    .modifier(ShellPane(rect: secondary))
-                }
-            }
-            .allowsHitTesting(!router.isPlayerPresented)
-            .accessibilityHidden(router.isPlayerPresented)
-            .overlay {
-                if router.isPlayerPresented {
-                    playerOverlay(panes)
-                }
-            }
-            .environment(\.duoLayoutMetrics, metrics)
-            .onChange(of: metrics.mode, initial: true) { _, mode in
-                router.handleLayoutChange(mode)
-            }
-        }
-        // Keep the search pane's frame and center independent of keyboard animation.
-        // Other tabs and the challenge sheet retain their own keyboard avoidance.
-        .ignoresSafeArea(.keyboard, edges: router.selectedTab == .search ? .bottom : [])
-        .sheet(item: $router.activeChallenge) { request in
-            // A sheet has its own origin, safe area and potentially a different reservation.
-            DuoGeometryReaderView { metrics in
-                challenge(request)
-                    .modifier(ShellPane(rect: ShellPanes(metrics).sheet))
-                    .environment(\.duoLayoutMetrics, metrics)
-            }
-        }
-        .environment(router)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var metrics = DuoLayoutPolicy.resolve(
+        size: .zero, isRegularWidth: false, division: .inactive
+    )
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    init(
+        router: SceneRouter,
+        playback: PlaybackSession,
+        @ViewBuilder root: @escaping @MainActor (AppTab) -> Root,
+        @ViewBuilder detail: @escaping @MainActor (ShellRoute) -> Detail,
+        @ViewBuilder playerCompanion: @escaping @MainActor () -> Companion,
+        @ViewBuilder challenge: @escaping @MainActor (ChallengeRequest) -> Challenge,
+        @ViewBuilder miniPlayer: @escaping @MainActor () -> MiniPlayer
+    ) {
+        self.router = router
+        self.playback = playback
+        self.root = root
+        self.detail = detail
+        self.playerCompanion = playerCompanion
+        self.challenge = challenge
+        self.miniPlayer = miniPlayer
     }
 
-    private func tabs(split: Bool) -> some View {
+    var body: some View {
         TabView(selection: $router.selectedTab) {
             Tab("番库", systemImage: "books.vertical", value: AppTab.library) {
-                stack(for: .library, split: split)
+                tabContent(for: .library)
             }
             Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
-                stack(for: .search, split: split)
+                tabContent(for: .search)
             }
             Tab("下载", systemImage: "arrow.down.circle", value: AppTab.downloads) {
-                stack(for: .downloads, split: split)
+                tabContent(for: .downloads)
             }
             Tab("设置", systemImage: "gearshape", value: AppTab.settings) {
-                stack(for: .settings, split: split)
+                tabContent(for: .settings)
             }
         }
         .tabViewStyle(.sidebarAdaptable)
-    }
-
-    private func stack(for tab: AppTab, split: Bool) -> some View {
-        // Keep the master mounted. In split mode its detail is rendered alongside it.
-        NavigationStack(path: Binding<[ShellRoute]>(
-            get: { split ? [] : router.path(for: tab) },
-            set: { router.setStackPath($0, for: tab, split: split) }
-        )) {
-            root(tab)
-                .navigationDestination(for: ShellRoute.self) { route in detail(route) }
+        .background {
+            DuoMetricsObserver(metrics: $metrics)
+        }
+        .environment(\.duoLayoutMetrics, metrics)
+        .environment(router)
+        .onChange(of: metrics.mode, initial: true) { _, mode in
+            router.handleLayoutChange(mode)
+        }
+        .sheet(item: $router.activeChallenge) { request in
+            // Let the system sheet respect native asymmetric safe areas and Duo hinge avoidance.
+            DuoGeometryReaderView { sheetMetrics in
+                challenge(request)
+                    .environment(\.duoLayoutMetrics, sheetMetrics)
+            }
         }
     }
 
-    private func playerOverlay(_ panes: ShellPanes) -> some View {
-        ZStack {
-            Color.black
-            VStack(spacing: 0) {
-                HStack {
-                    Button {
-                        playback.pause()
-                        router.isPlayerPresented = false
-                    } label: {
-                        Label("关闭播放器", systemImage: "xmark")
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                    }
-                    .foregroundStyle(.white)
-                    Spacer()
+    private var showsMiniPlayer: Bool {
+        router.isMiniPlayerVisible && !router.isPlayerPresented
+    }
+
+    private var isSplitMode: Bool {
+        ShellPanes(metrics).secondary != nil
+    }
+
+    @ViewBuilder
+    private func tabContent(for tab: AppTab) -> some View {
+        if metrics.division.isActive {
+            DuoAdaptiveSplitContainer(metrics: metrics) {
+                NavigationStack {
+                    root(tab)
                 }
-                PlayerControllerBridge(session: playback)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if showsMiniPlayer { miniPlayer() }
+                }
+            } secondary: {
+                NavigationStack {
+                    detailContent(for: tab)
+                }
             }
-            .modifier(ShellPane(rect: panes.primary))
-            if let secondary = panes.secondary {
-                playerCompanion()
-                    .background(.background)
-                    .modifier(ShellPane(rect: secondary))
+        } else if isSplitMode && horizontalSizeClass == .regular {
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                root(tab)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if showsMiniPlayer { miniPlayer() }
+                    }
+            } detail: {
+                NavigationStack {
+                    detailContent(for: tab)
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else if isSplitMode {
+            DuoAdaptiveSplitContainer(metrics: metrics) {
+                NavigationStack {
+                    root(tab)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if showsMiniPlayer { miniPlayer() }
+                }
+            } secondary: {
+                NavigationStack {
+                    detailContent(for: tab)
+                }
+            }
+        } else {
+            NavigationStack(path: stackPath(for: tab)) {
+                root(tab)
+                    .navigationDestination(for: ShellRoute.self) { route in
+                        detail(route)
+                    }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showsMiniPlayer { miniPlayer() }
             }
         }
+    }
+
+    @ViewBuilder
+    private func detailContent(for tab: AppTab) -> some View {
+        if let route = router.path(for: tab).last {
+            detail(route)
+        } else {
+            ContentUnavailableView("请选择项目", systemImage: "sidebar.leading")
+        }
+    }
+
+    private func stackPath(for tab: AppTab) -> Binding<[ShellRoute]> {
+        Binding(
+            get: { isSplitMode ? [] : router.path(for: tab) },
+            set: { router.setStackPath($0, for: tab, split: isSplitMode) }
+        )
+    }
+}
+
+extension AdaptiveShellView where MiniPlayer == EmptyView {
+    init(
+        router: SceneRouter,
+        playback: PlaybackSession,
+        @ViewBuilder root: @escaping @MainActor (AppTab) -> Root,
+        @ViewBuilder detail: @escaping @MainActor (ShellRoute) -> Detail,
+        @ViewBuilder playerCompanion: @escaping @MainActor () -> Companion,
+        @ViewBuilder challenge: @escaping @MainActor (ChallengeRequest) -> Challenge
+    ) {
+        self.init(
+            router: router,
+            playback: playback,
+            root: root,
+            detail: detail,
+            playerCompanion: playerCompanion,
+            challenge: challenge,
+            miniPlayer: { EmptyView() }
+        )
+    }
+}
+
+/// Passively observes window geometry, division, occlusions, and ambient safe-area insets
+/// without wrapping or clipping the root TabView.
+@MainActor
+private struct DuoMetricsObserver: View {
+    @Binding var metrics: DuoLayoutMetrics
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        GeometryReader { proxy in
+            let next = DuoLayoutPolicy.resolve(
+                size: proxy.size,
+                isRegularWidth: horizontalSizeClass == .regular,
+                division: DuoDivisionReader.read(from: proxy),
+                layoutDirection: layoutDirection
+            ).withEnvironment(
+                occlusions: DuoDivisionReader.readOcclusions(from: proxy),
+                windowSafeAreaInsets: proxy.safeAreaInsets
+            )
+            Color.clear
+                .onAppear {
+                    if metrics != next { metrics = next }
+                }
+                .onChange(of: next) { _, updated in
+                    if metrics != updated { metrics = updated }
+                }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -140,22 +224,5 @@ struct ShellPanes {
         } else {
             sheet = first.width * first.height >= second.width * second.height ? first : second
         }
-    }
-}
-
-/// Position content that must stay inside a specific physical pane.
-@MainActor
-private struct ShellPane: ViewModifier {
-    @Environment(\.layoutDirection) private var direction
-    let rect: CGRect
-
-    func body(content: Content) -> some View {
-        content.environment(\.layoutDirection, direction)
-            .frame(width: rect.width, height: rect.height)
-            .clipped()
-            .contentShape(Rectangle())
-            .position(x: rect.midX, y: rect.midY)
-            // DuoLayoutPolicy has already mapped leading/trailing to physical coordinates.
-            .environment(\.layoutDirection, .leftToRight)
     }
 }

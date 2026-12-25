@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import SwiftUI
 import XCTest
 @testable import AniShelf
 
@@ -208,6 +209,301 @@ final class PlaybackTests: XCTestCase {
         }
         queue.allowsStreaming = true
         XCTAssertNil(try queue.preferredAsset())
+    }
+
+    @MainActor
+    func testExtendedPlaybackSpeedClampingPersistenceAndTemporaryBoost() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let file = try makeSilentAudio()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let asset = makeAsset(path: file.lastPathComponent)
+        let episode = makeEpisode(1, asset: asset)
+
+        let store = PlaybackPreferencesStore(defaults: defaults)
+        let session = PlaybackSession(
+            queue: PlaybackQueue(episodes: [episode]),
+            assetRoot: file.deletingLastPathComponent(),
+            preferencesStore: store
+        )
+        defer { session.stop() }
+        try await session.playCurrent()
+
+        session.setRate(2.5)
+        XCTAssertEqual(session.playbackRate, 2.5, accuracy: 0.001)
+        XCTAssertEqual(store.preferences.defaultPlaybackRate, 2.5, accuracy: 0.001)
+        XCTAssertEqual(PlaybackPreferencesStore(defaults: defaults).preferences.defaultPlaybackRate, 2.5, accuracy: 0.001)
+
+        session.setRate(5.0)
+        XCTAssertEqual(session.playbackRate, 3.0, accuracy: 0.001)
+        session.setRate(0.1)
+        XCTAssertEqual(session.playbackRate, 0.5, accuracy: 0.001)
+        session.setRate(.nan)
+        XCTAssertEqual(session.playbackRate, 0.5, accuracy: 0.001)
+
+        session.setRate(1.5)
+        XCTAssertEqual(store.preferences.defaultPlaybackRate, 1.5, accuracy: 0.001)
+
+        session.beginTemporaryBoost(rate: 3.0)
+        XCTAssertTrue(session.isBoostingRate)
+        XCTAssertEqual(session.playbackRate, 3.0, accuracy: 0.001)
+        XCTAssertEqual(store.preferences.defaultPlaybackRate, 1.5, accuracy: 0.001)
+
+        session.endTemporaryBoost()
+        XCTAssertFalse(session.isBoostingRate)
+        XCTAssertEqual(session.playbackRate, 1.5, accuracy: 0.001)
+        XCTAssertEqual(store.preferences.defaultPlaybackRate, 1.5, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testSleepTimerEndOfEpisodeAndCountdownExpiration() async throws {
+        let file1 = try makeSilentAudio()
+        let file2 = try makeSilentAudio()
+        defer {
+            try? FileManager.default.removeItem(at: file1)
+            try? FileManager.default.removeItem(at: file2)
+        }
+        let work = UUID()
+        let ep1 = makeEpisode(1, work: work, asset: makeAsset(path: file1.lastPathComponent))
+        let ep2 = makeEpisode(2, work: work, asset: makeAsset(path: file2.lastPathComponent))
+        let session = PlaybackSession(
+            queue: PlaybackQueue(episodes: [ep1, ep2], autoPlayNext: true),
+            assetRoot: file1.deletingLastPathComponent()
+        )
+        defer { session.stop() }
+        try await session.playCurrent()
+        let item = try XCTUnwrap(session.player.currentItem)
+        for _ in 0..<200 {
+            if item.status == .readyToPlay { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        session.setSleepTimer(.endOfEpisode)
+        XCTAssertEqual(session.sleepTimer, .endOfEpisode)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        for _ in 0..<100 {
+            if session.sleepTimer == .off { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(session.sleepTimer, .off)
+        XCTAssertEqual(session.currentEpisode, ep1)
+        XCTAssertFalse(session.isPlaying)
+        XCTAssertEqual(session.statusNotice, "定时关闭已生效")
+
+        session.resume()
+        session.setSleepTimer(.countdown(deadline: Date().addingTimeInterval(0.15)))
+        XCTAssertTrue(session.sleepTimer.isActive)
+        for _ in 0..<200 {
+            if session.sleepTimer == .off { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(session.sleepTimer, .off)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        XCTAssertFalse(session.isPlaying)
+    }
+
+    @MainActor
+    func testVideoAspectModePersistsAcrossSessions() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = PlaybackPreferencesStore(defaults: defaults)
+        let session = PlaybackSession(preferencesStore: store)
+        XCTAssertEqual(session.aspectMode, .fit)
+
+        session.setAspectMode(.fill)
+        XCTAssertEqual(session.aspectMode, .fill)
+        XCTAssertEqual(PlaybackPreferencesStore(defaults: defaults).preferences.aspectMode, .fill)
+
+        session.setAspectMode(.ratio16x9)
+        XCTAssertEqual(session.aspectMode, .ratio16x9)
+        XCTAssertEqual(PlaybackPreferencesStore(defaults: defaults).preferences.aspectMode, .ratio16x9)
+    }
+
+    @MainActor
+    func testRouteSwitchingMatchesEpisodeNumberAndRollsBackOnFailure() async throws {
+        let ref = SourceAnimeReference(sourceID: "src", sourceAnimeID: "anime-1", detailURL: nil)
+        let routeA = AnimeRoute(id: "routeA", name: "线路 A", subtitleTag: "1080P", isWebShareOnly: false, episodes: [
+            SourceEpisodeReference(sourceID: "src", sourceAnimeID: "anime-1", routeID: "routeA", episodeID: "a1",
+                                   episodeNumber: 1, title: "第1集", rawURL: "https://media.example.org/a1.mp4", isDirectMedia: true),
+            SourceEpisodeReference(sourceID: "src", sourceAnimeID: "anime-1", routeID: "routeA", episodeID: "a2",
+                                   episodeNumber: 2, title: "第2集", rawURL: "https://media.example.org/a2.mp4", isDirectMedia: true),
+            SourceEpisodeReference(sourceID: "src", sourceAnimeID: "anime-1", routeID: "routeA", episodeID: "a3",
+                                   episodeNumber: 3, title: "第3集", rawURL: "https://media.example.org/a3.mp4", isDirectMedia: true)
+        ])
+        let routeB = AnimeRoute(id: "routeB", name: "线路 B", subtitleTag: "备选", isWebShareOnly: false, episodes: [
+            SourceEpisodeReference(sourceID: "src", sourceAnimeID: "anime-1", routeID: "routeB", episodeID: "b2",
+                                   episodeNumber: 2, title: "EP2", rawURL: "https://media.example.org/b2.mp4", isDirectMedia: true),
+            SourceEpisodeReference(sourceID: "src", sourceAnimeID: "anime-1", routeID: "routeB", episodeID: "b3",
+                                   episodeNumber: 3, title: "EP3", rawURL: "https://media.example.org/b3.mp4", isDirectMedia: true)
+        ])
+        let routeC = AnimeRoute(id: "routeC", name: "线路 C", subtitleTag: nil, isWebShareOnly: false, episodes: [
+            SourceEpisodeReference(sourceID: "src", sourceAnimeID: "anime-1", routeID: "routeC", episodeID: "c1",
+                                   episodeNumber: nil, title: "OVA", rawURL: "https://media.example.org/c1.mp4", isDirectMedia: true)
+        ])
+        let webOnly = AnimeRoute(id: "web", name: "网盘", subtitleTag: nil, isWebShareOnly: true, episodes: [
+            SourceEpisodeReference(sourceID: "src", sourceAnimeID: "anime-1", routeID: "web", episodeID: "w1",
+                                   episodeNumber: 1, title: "第1集", rawURL: "https://pan.example.org/1", isDirectMedia: false)
+        ])
+        let detail = SourceAnimeDetail(
+            reference: ref, title: "测试番剧", alternateTitles: [], synopsis: nil,
+            coverURL: nil, year: 2026, seasonNumber: 1, workKind: .tv,
+            routes: [routeA, routeB, routeC, webOnly]
+        )
+
+        let queue = try PlaybackQueue(detail: detail, route: routeA, selected: routeA.episodes[1], autoPlayNext: true)
+        XCTAssertTrue(queue.canSwitchRoute)
+        XCTAssertEqual(queue.availableRoutes.map(\.id), ["routeA", "routeB", "routeC"])
+        XCTAssertTrue(queue.hasPrevious)
+        XCTAssertTrue(queue.hasNext)
+
+        let switchedByNumber = try queue.switchingRoute(to: routeB)
+        XCTAssertEqual(switchedByNumber.currentRouteID, "routeB")
+        XCTAssertEqual(switchedByNumber.currentEpisode?.episodeID, "b2")
+        XCTAssertEqual(switchedByNumber.currentIndex, 0)
+
+        let switchedByFallback = try queue.switchingRoute(to: routeC)
+        XCTAssertEqual(switchedByFallback.currentRouteID, "routeC")
+        XCTAssertEqual(switchedByFallback.currentEpisode?.episodeID, "c1")
+
+        // Transactional rollback on route switch failure keeps current online item intact.
+        let urlA2 = try XCTUnwrap(URL(string: "https://media.example.org/a2.mp4"))
+        let policy = RequestPolicy(allowedHosts: ["media.example.org"], referer: nil, origin: nil,
+                                   userAgent: nil, cookieScope: nil, timeoutSeconds: 10)
+        let ticketA2 = MediaTicket(id: UUID(), episodeRef: routeA.episodes[1], kind: .mp4, url: urlA2,
+                                   expiresAt: Date().addingTimeInterval(300), requestPolicy: policy,
+                                   sessionScope: nil, offlineCapability: .directFile)
+        let session = PlaybackSession(ticketProvider: { _ in
+            throw AppError.networkUnavailable
+        })
+        defer { session.stop() }
+        try await session.play(ticket: ticketA2, detail: detail, route: routeA)
+        let originalItem = try XCTUnwrap(session.player.currentItem)
+        await session.switchRoute(to: routeB)
+        XCTAssertEqual(session.queue.currentRouteID, "routeA")
+        XCTAssertNil(session.errorMessage)
+        XCTAssertNotNil(session.statusNotice)
+        XCTAssertTrue(session.player.currentItem === originalItem)
+
+        // Offline playback must never invoke ticketProvider when switchRoute is requested.
+        let file = try makeSilentAudio()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let offlineSession = PlaybackSession(
+            queue: PlaybackQueue(episodes: [makeEpisode(1, asset: makeAsset(path: file.lastPathComponent))]),
+            assetRoot: file.deletingLastPathComponent(),
+            ticketProvider: { _ in
+                XCTFail("Offline session must never resolve online route")
+                throw AppError.networkUnavailable
+            }
+        )
+        defer { offlineSession.stop() }
+        try await offlineSession.playCurrent()
+        await offlineSession.switchRoute(to: routeB)
+        XCTAssertTrue(offlineSession.isOfflineAsset)
+    }
+
+    @MainActor
+    func testBackgroundScenePhaseRespectsAllowBackgroundAudioPreference() async throws {
+        let file = try makeSilentAudio()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let asset = makeAsset(path: file.lastPathComponent)
+        let episode = makeEpisode(1, asset: asset)
+        let store = PlaybackPreferencesStore(defaults: nil)
+        let session = PlaybackSession(
+            queue: PlaybackQueue(episodes: [episode]),
+            assetRoot: file.deletingLastPathComponent(),
+            preferencesStore: store
+        )
+        defer { session.stop() }
+        try await session.playCurrent()
+        let item = try XCTUnwrap(session.player.currentItem)
+        for _ in 0..<200 {
+            if item.status == .readyToPlay { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Default allowBackgroundAudio == false pauses on background and increments displayGeneration on return.
+        XCTAssertFalse(session.allowBackgroundAudio)
+        session.handleScenePhaseChange(.inactive)
+        session.handleScenePhaseChange(.background)
+        XCTAssertFalse(session.isDetachedForBackground)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        session.handleScenePhaseChange(.active)
+        XCTAssertEqual(session.displayGeneration, 1)
+
+        // With allowBackgroundAudio == true, background detaches layer without pausing and rebinds on active.
+        store.preferences.allowBackgroundAudio = true
+        XCTAssertTrue(session.allowBackgroundAudio)
+        session.resume()
+        session.handleScenePhaseChange(.inactive)
+        session.handleScenePhaseChange(.background)
+        XCTAssertTrue(session.isDetachedForBackground)
+        XCTAssertNotEqual(session.player.timeControlStatus, .paused)
+        session.handleScenePhaseChange(.active)
+        XCTAssertFalse(session.isDetachedForBackground)
+        XCTAssertEqual(session.displayGeneration, 2)
+    }
+
+    func testPlayerLayoutTabletopPostureAndWidthTiers() {
+        let size = CGSize(width: 520, height: 760)
+        let crease = CGRect(x: 0, y: 290, width: 520, height: 24)
+        let metrics = DuoLayoutPolicy.resolve(
+            size: size,
+            isRegularWidth: false,
+            division: DuoDivisionReader.region(for: crease, in: size),
+            safeAreaInsets: EdgeInsets(top: 35, leading: 8, bottom: 15, trailing: 22)
+        )
+        let panes = ShellPanes(metrics)
+        let layout = PlayerLayout(metrics)
+        XCTAssertTrue(layout.isTabletop)
+        XCTAssertTrue(layout.isCreased)
+        XCTAssertFalse(layout.isSideDrawer)
+        XCTAssertEqual(layout.video, panes.primary)
+        XCTAssertEqual(layout.immersive, panes.primary)
+        XCTAssertEqual(layout.drawer, panes.secondary)
+        XCTAssertEqual(layout.creaseGap, 24, accuracy: 0.01)
+
+        let unfolded = DuoLayoutPolicy.resolve(
+            size: CGSize(width: 760, height: 800),
+            isRegularWidth: true,
+            division: .inactive
+        )
+        let portraitLayout = PlayerLayout(unfolded)
+        XCTAssertFalse(portraitLayout.isTabletop)
+        XCTAssertFalse(portraitLayout.isSideDrawer)
+        XCTAssertEqual(portraitLayout.video.height, min(800 * 0.56, 760 * 9 / 16), accuracy: 0.01)
+
+        XCTAssertEqual(PlayerWidthTier(width: 320), .compact)
+        XCTAssertEqual(PlayerWidthTier(width: 379), .compact)
+        XCTAssertEqual(PlayerWidthTier(width: 380), .medium)
+        XCTAssertEqual(PlayerWidthTier(width: 559), .medium)
+        XCTAssertEqual(PlayerWidthTier(width: 560), .expanded)
+    }
+
+    func testDuoOcclusionInsetsCalculatesEdgeClearance() {
+        let portrait = CGSize(width: 400, height: 800)
+        let topNotch = CGRect(x: 140, y: 0, width: 120, height: 34)
+        let bottomPill = CGRect(x: 130, y: 780, width: 140, height: 20)
+        let portraitInsets = DuoDivisionReader.occlusionInsets(for: [topNotch, bottomPill], in: portrait)
+        XCTAssertEqual(portraitInsets.top, 34, accuracy: 0.01)
+        XCTAssertEqual(portraitInsets.bottom, 20, accuracy: 0.01)
+        XCTAssertEqual(portraitInsets.leading, 0, accuracy: 0.01)
+        XCTAssertEqual(portraitInsets.trailing, 0, accuracy: 0.01)
+
+        let landscape = CGSize(width: 800, height: 400)
+        let leadingBar = CGRect(x: 0, y: 80, width: 64, height: 240)
+        let trailingCutout = CGRect(x: 768, y: 150, width: 32, height: 100)
+        let landscapeInsets = DuoDivisionReader.occlusionInsets(for: [leadingBar, trailingCutout], in: landscape)
+        XCTAssertEqual(landscapeInsets.leading, 64, accuracy: 0.01)
+        XCTAssertEqual(landscapeInsets.trailing, 32, accuracy: 0.01)
+        XCTAssertEqual(landscapeInsets.top, 0, accuracy: 0.01)
+        XCTAssertEqual(landscapeInsets.bottom, 0, accuracy: 0.01)
+
+        let degenerate = DuoDivisionReader.occlusionInsets(for: [.null, .infinite, .zero], in: .zero)
+        XCTAssertEqual(degenerate, EdgeInsets())
     }
 }
 

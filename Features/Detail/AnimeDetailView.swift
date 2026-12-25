@@ -1,9 +1,14 @@
 import SwiftUI
 
-/// Destination for ShellRoute.aggregatedGroup in either of AdaptiveShellView's panes.
+/// Destination for ShellRoute.aggregatedGroup and ShellRoute.sourceDetail in AdaptiveShellView.
 @MainActor
 struct AnimeDetailView: View {
-    let groupID: String
+    private enum Mode {
+        case group(String)
+        case standalone(AnimeDetailViewModel.StandaloneTarget)
+    }
+
+    private let mode: Mode
     @Bindable var model: AnimeDetailViewModel
     @Environment(\.duoLayoutMetrics) private var metrics
     @Environment(\.openURL) private var openURL
@@ -11,7 +16,16 @@ struct AnimeDetailView: View {
     @State private var expanded = false
 
     init(groupID: String, model: AnimeDetailViewModel) {
-        self.groupID = groupID
+        self.mode = .group(groupID)
+        self.model = model
+    }
+
+    init(reference: SourceAnimeReference, canonicalID: String, title: String, model: AnimeDetailViewModel) {
+        self.mode = .standalone(AnimeDetailViewModel.StandaloneTarget(
+            reference: reference,
+            canonicalID: canonicalID,
+            title: title
+        ))
         self.model = model
     }
 
@@ -20,19 +34,36 @@ struct AnimeDetailView: View {
         let retryID: UUID
     }
 
+    private struct StandaloneKey: Equatable {
+        let target: AnimeDetailViewModel.StandaloneTarget
+        let retryID: UUID
+    }
+
     var body: some View {
         Group {
-            if let group = model.search.selectedGroup, group.id == groupID,
-               let target = model.selection {
-                content(group, target: target)
+            switch mode {
+            case .group(let groupID):
+                if let group = model.search.selectedGroup, group.id == groupID,
+                   let target = model.selection {
+                    content(group: group, fallbackTitle: group.primaryTitle, fallbackCover: group.coverURL, reference: target.reference)
+                        .id(target)
+                        .task(id: ObservationKey(selection: target, retryID: retryID)) {
+                            await model.observe(target)
+                        }
+                        .onChange(of: target) { _, _ in expanded = false }
+                } else {
+                    ContentUnavailableView("未找到这部番剧", systemImage: "film.stack",
+                                           description: Text("请返回搜索结果重新选择。"))
+                }
+            case .standalone(let target):
+                let watchlistItem = model.watchlist.item(sourceID: target.reference.sourceID,
+                                                         sourceAnimeID: target.reference.sourceAnimeID)
+                content(group: nil, fallbackTitle: target.title, fallbackCover: watchlistItem?.coverURL, reference: target.reference)
                     .id(target)
-                    .task(id: ObservationKey(selection: target, retryID: retryID)) {
-                        await model.observe(target)
+                    .task(id: StandaloneKey(target: target, retryID: retryID)) {
+                        await model.observeStandalone(target)
                     }
                     .onChange(of: target) { _, _ in expanded = false }
-            } else {
-                ContentUnavailableView("未找到这部番剧", systemImage: "film.stack",
-                                       description: Text("请返回搜索结果重新选择。"))
             }
         }
         .navigationTitle("番剧详情")
@@ -53,11 +84,18 @@ struct AnimeDetailView: View {
         }
     }
 
-    private func content(_ group: AggregatedAnimeGroup, target: AnimeDetailViewModel.Selection) -> some View {
+    private func content(
+        group: AggregatedAnimeGroup?,
+        fallbackTitle: String,
+        fallbackCover: URL?,
+        reference: SourceAnimeReference
+    ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                header(group)
-                sourcePicker(group, reference: target.reference)
+                header(group: group, fallbackTitle: fallbackTitle, fallbackCover: fallbackCover)
+                if let group {
+                    sourcePicker(group, reference: reference)
+                }
                 if let detail = model.detail {
                     if detail.routes.isEmpty {
                         ContentUnavailableView("暂无可用线路", systemImage: "play.slash")
@@ -87,27 +125,64 @@ struct AnimeDetailView: View {
         }
     }
 
-    private func header(_ group: AggregatedAnimeGroup) -> some View {
+    private func header(group: AggregatedAnimeGroup?, fallbackTitle: String, fallbackCover: URL?) -> some View {
         let detail = model.detail
-        let match = model.search.selectedMatch
+        let match = group != nil ? model.search.selectedMatch : nil
         let split = ShellPanes(metrics).secondary != nil
+        let coverWidth: CGFloat = split ? 96 : 86
+        let isFollowed = model.isInWatchlist
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 14) {
-                AnimePoster(url: detail?.coverURL ?? match?.coverURL ?? group.coverURL,
-                            width: split ? metrics.preferredGridColumnWidth * 0.62 : 88)
+                AnimePoster(url: detail?.coverURL ?? match?.coverURL ?? fallbackCover, width: coverWidth)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(detail?.title ?? match?.title ?? group.primaryTitle)
-                        .font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
-                    if let year = detail?.year ?? group.year {
+                    Text(detail?.title ?? match?.title ?? fallbackTitle)
+                        .font(.title3.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let year = detail?.year ?? group?.year {
                         Text(String(year)).font(.subheadline).foregroundStyle(.secondary)
                     }
                     if let remarks = match?.remarks {
                         Text(remarks).font(.callout).foregroundStyle(.secondary).lineLimit(3)
                     }
-                    if let season = detail?.seasonNumber ?? group.seasonNumber {
+                    if let season = detail?.seasonNumber ?? group?.seasonNumber {
                         Text("第 \(season) 季").font(.caption.bold()).foregroundStyle(Color.accentColor)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 10) {
+                if let primary = model.primaryPlayAction {
+                    let offline = model.hasLocalCopy(primary.episode)
+                    let web = model.isWebOnly(primary.episode)
+                    Button {
+                        model.play(primary.episode, offline: offline)
+                    } label: {
+                        HStack(spacing: 6) {
+                            if model.playingID == primary.episode.id {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: web && !offline ? "globe" : "play.fill")
+                            }
+                            Text(primary.title)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.playingID != nil || (!offline && !model.canPreview(primary.episode)))
+                }
+                Button {
+                    model.toggleWatchlist()
+                } label: {
+                    Label(isFollowed ? "已追番" : "追番", systemImage: isFollowed ? "heart.fill" : "heart")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .frame(minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .tint(isFollowed ? .pink : nil)
             }
             if let synopsis = detail?.synopsis, !synopsis.isEmpty {
                 Text(synopsis).font(.callout).foregroundStyle(.secondary)
@@ -168,11 +243,13 @@ struct AnimeDetailView: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 if active { Image(systemName: "checkmark") }
-                Text(title)
+                Text(title).lineLimit(1)
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(active ? Color.accentColor : Color.primary)
-            .padding(.horizontal, 12).frame(minHeight: 44)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minHeight: 40)
             .background(active ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.09), in: Capsule())
         }
         .buttonStyle(.plain)
@@ -180,8 +257,51 @@ struct AnimeDetailView: View {
     }
 
     private func episodeSection(_ route: AnimeRoute) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("剧集 · \(route.episodes.count)").font(.headline)
+        let chunks = model.episodeChunks
+        let lastWatchedID = model.lastWatchedEpisode?.id
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("剧集 · \(route.episodes.count)").font(.headline)
+                Spacer()
+                if route.episodes.count > 1 {
+                    Button {
+                        model.episodeSortAscending.toggle()
+                    } label: {
+                        Label(model.episodeSortAscending ? "正序" : "倒序", systemImage: "arrow.up.arrow.down")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            if chunks.count > 1 {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(chunks) { chunk in
+                            let active = min(max(0, model.selectedChunkIndex), chunks.count - 1) == chunk.id
+                            Button {
+                                model.selectedChunkIndex = chunk.id
+                            } label: {
+                                Text(chunk.label)
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .lineLimit(1)
+                                    .foregroundStyle(active ? Color.accentColor : Color.primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .frame(minHeight: 34)
+                                    .background(
+                                        active ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.09),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
             if route.isWebShareOnly {
                 Label("仅网页观看，此线路不支持离线下载。", systemImage: "globe")
                     .font(.callout).foregroundStyle(.secondary)
@@ -191,64 +311,108 @@ struct AnimeDetailView: View {
                     Label("\(error) 重试", systemImage: "arrow.clockwise").font(.caption)
                 }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 126), spacing: DuoLayoutPolicy.gridSpacing)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: DuoLayoutPolicy.gridSpacing)],
                       spacing: DuoLayoutPolicy.gridSpacing) {
-                ForEach(route.episodes) { episode in
-                    episodeTile(episode)
+                ForEach(model.visibleEpisodes) { episode in
+                    episodeTile(episode, isLastWatched: episode.id == lastWatchedID)
                 }
             }
         }
     }
 
-    private func episodeTile(_ episode: SourceEpisodeReference) -> some View {
+    private func episodeTile(_ episode: SourceEpisodeReference, isLastWatched: Bool) -> some View {
         let downloadable = model.canDownload(episode)
         let selected = downloadable && model.selectedIDs.contains(episode.episodeID)
         let offline = model.hasLocalCopy(episode)
         let web = model.isWebOnly(episode)
+        let progress = model.episodeProgress(for: episode)
+        let borderColor: Color = selected ? .accentColor : (isLastWatched ? .accentColor.opacity(0.55) : .clear)
+
         return VStack(alignment: .leading, spacing: 0) {
-            Button { model.toggle(episode) } label: {
-                HStack {
-                    Text(episode.title).font(.subheadline.bold()).lineLimit(2)
+            VStack(alignment: .leading, spacing: 0) {
+                Button { model.toggle(episode) } label: {
+                    HStack(spacing: 4) {
+                        Text(episode.title)
+                            .font(.subheadline.bold())
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        if downloadable {
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        }
+                    }
+                    .frame(minHeight: 40).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .disabled(!downloadable || model.submitting)
+
+                HStack(spacing: 4) {
+                    Text(model.status(episode))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(offline ? Color.green : Color.secondary)
+                    if isLastWatched {
+                        Text("上次看到")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .lineLimit(1)
+                    } else if progress?.isCompleted == true {
+                        Text("已看")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .font(.caption)
+
+                HStack(spacing: 0) {
+                    Button { model.play(episode, offline: offline) } label: {
+                        if model.playingID == episode.id {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(offline ? "本地" : (web ? "网页" : "播放"),
+                                  systemImage: web && !offline ? "globe" : "play.fill")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                    }
+                    .frame(minHeight: 40)
+                    .disabled(model.playingID != nil || (!offline && !model.canPreview(episode)))
                     Spacer(minLength: 0)
                     if downloadable {
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        Button { model.download(episode) } label: {
+                            Image(systemName: "arrow.down.circle").font(.title3).frame(width: 40, height: 40)
+                        }
+                        .accessibilityLabel("下载\(episode.title)")
+                        .disabled(model.submitting)
                     }
                 }
-                .frame(minHeight: 44).contentShape(Rectangle())
+                .font(.caption.bold())
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .disabled(!downloadable || model.submitting)
-            Text(model.status(episode)).font(.caption)
-                .foregroundStyle(offline ? Color.green : Color.secondary)
-            HStack(spacing: 0) {
-                Button { model.play(episode, offline: offline) } label: {
-                    if model.playingID == episode.id {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label(offline ? "本地" : (web ? "网页" : "试播"),
-                              systemImage: web && !offline ? "globe" : "play.fill")
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+
+            if let progress, progress.fraction > 0 {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.primary.opacity(0.08))
+                        Rectangle()
+                            .fill(progress.isCompleted ? Color.secondary.opacity(0.55) : Color.accentColor)
+                            .frame(width: proxy.size.width * progress.fraction)
                     }
                 }
-                .frame(minHeight: 44)
-                .disabled(model.playingID != nil || (!offline && !model.canPreview(episode)))
-                Spacer(minLength: 0)
-                if downloadable {
-                    Button { model.download(episode) } label: {
-                        Image(systemName: "arrow.down.circle").font(.title3).frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("下载\(episode.title)")
-                    .disabled(model.submitting)
-                }
+                .frame(height: 3)
+                .accessibilityHidden(true)
             }
-            .font(.caption.bold())
         }
-        .padding(.horizontal, 10)
         .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 14))
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 14).stroke(selected ? Color.accentColor : Color.clear)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(borderColor, lineWidth: selected ? 1.5 : 1)
                 .allowsHitTesting(false)
         }
         .accessibilityElement(children: .contain)
@@ -260,19 +424,30 @@ struct AnimeDetailView: View {
         let selection = Button(count == total && total > 0 ? "取消全选" : "全选") {
             model.selectAll(count != total)
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
         .disabled(total == 0 || model.submitting)
-        .frame(minHeight: 44)
+        .frame(minHeight: 40)
         let submit = Button {
             model.download()
         } label: {
             Text(model.submitting ? "正在提交…" : "批量下载所选（\(count) 集）")
-                .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 32)
+                .font(.subheadline.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity, minHeight: 32)
         }
         .buttonStyle(.borderedProminent)
         .disabled(count == 0 || model.submitting)
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { selection.fixedSize(); submit.fixedSize() }
-            VStack(spacing: 4) { selection; submit }
+            HStack(spacing: 12) {
+                selection.fixedSize(horizontal: true, vertical: false)
+                submit
+            }
+            VStack(spacing: 6) {
+                selection
+                submit
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal).padding(.vertical, 8)

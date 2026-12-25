@@ -4,12 +4,27 @@ import Observation
 @MainActor
 @Observable
 final class AnimeDetailViewModel {
-    struct Selection: Hashable {
+    struct Selection: Hashable, Sendable {
         let groupID: String
         let reference: SourceAnimeReference
     }
 
+    struct StandaloneTarget: Hashable, Sendable {
+        let reference: SourceAnimeReference
+        let canonicalID: String
+        let title: String
+    }
+
+    struct EpisodeChunk: Identifiable, Equatable {
+        let id: Int
+        let label: String
+        let episodes: [SourceEpisodeReference]
+    }
+
+    static let episodeChunkSize = 50
+
     let search: SearchViewModel
+    let watchlist: WatchlistStore
     private let sources: SourceRegistry
     private let resolver: any MediaResolving
     private let downloads: any DownloadCoordinating
@@ -17,6 +32,7 @@ final class AnimeDetailViewModel {
     private let playback: PlaybackSession
     private var router: SceneRouter { search.router }
 
+    private var standalone: StandaloneTarget?
     private var loaded: Selection?
     private var descriptor: SourceDescriptor?
     private var response: SourceAnimeDetail?
@@ -31,19 +47,28 @@ final class AnimeDetailViewModel {
     private(set) var libraryError: String?
     private(set) var playingID: [String]?
     private(set) var submitting = false
+    var episodeSortAscending = true {
+        didSet {
+            if episodeSortAscending != oldValue {
+                selectChunkContainingLastWatched()
+            }
+        }
+    }
+    var selectedChunkIndex = 0
     var message: String?
     var webURL: URL?
     @ObservationIgnored private var playTask: Task<Void, Never>?
 
     init(search: SearchViewModel, sources: SourceRegistry, resolver: any MediaResolving,
          downloads: any DownloadCoordinating, library: any LibraryServicing,
-         playback: PlaybackSession) {
+         playback: PlaybackSession, watchlist: WatchlistStore? = nil) {
         self.search = search
         self.sources = sources
         self.resolver = resolver
         self.downloads = downloads
         self.library = library
         self.playback = playback
+        self.watchlist = watchlist ?? WatchlistStore()
     }
 
     var selection: Selection? {
@@ -51,14 +76,129 @@ final class AnimeDetailViewModel {
         return Selection(groupID: group.id, reference: match.reference)
     }
 
-    var detail: SourceAnimeDetail? { loaded == selection ? response : nil }
+    var activeTarget: Selection? {
+        if let standalone {
+            return Selection(groupID: standalone.canonicalID, reference: standalone.reference)
+        }
+        return selection
+    }
+
+    var detail: SourceAnimeDetail? { loaded == activeTarget ? response : nil }
     var route: AnimeRoute? { detail?.routes.first { $0.id == router.selectedRouteID } }
     var selectedIDs: Set<String> { router.selectedDownloadEpisodeIDs }
     var eligible: [SourceEpisodeReference] { route?.episodes.filter { canDownload($0) } ?? [] }
     var selected: [SourceEpisodeReference] { eligible.filter { selectedIDs.contains($0.episodeID) } }
 
+    var orderedEpisodes: [SourceEpisodeReference] {
+        guard let episodes = route?.episodes else { return [] }
+        return episodeSortAscending ? episodes : Array(episodes.reversed())
+    }
+
+    var episodeChunks: [EpisodeChunk] {
+        let episodes = orderedEpisodes
+        let total = episodes.count
+        guard total > Self.episodeChunkSize else {
+            return total == 0 ? [] : [EpisodeChunk(id: 0, label: "1-\(total)", episodes: episodes)]
+        }
+        var chunks: [EpisodeChunk] = []
+        var start = 0
+        var chunkID = 0
+        while start < total {
+            let end = min(start + Self.episodeChunkSize, total)
+            let label = episodeSortAscending
+                ? "\(start + 1)-\(end)"
+                : "\(total - start)-\(total - end + 1)"
+            chunks.append(EpisodeChunk(id: chunkID, label: label, episodes: Array(episodes[start..<end])))
+            start = end
+            chunkID += 1
+        }
+        return chunks
+    }
+
+    var visibleEpisodes: [SourceEpisodeReference] {
+        let chunks = episodeChunks
+        guard chunks.count > 1 else { return orderedEpisodes }
+        let safeIndex = min(max(0, selectedChunkIndex), chunks.count - 1)
+        return chunks[safeIndex].episodes
+    }
+
+    var lastWatchedEpisode: SourceEpisodeReference? {
+        guard let route else { return nil }
+        var latestEpisode: SourceEpisodeReference?
+        var latestDate = Date.distantPast
+        for episode in route.episodes {
+            if let progress = episodeProgress(for: episode), progress.watchedAt > latestDate {
+                latestDate = progress.watchedAt
+                latestEpisode = episode
+            }
+        }
+        if let latestEpisode { return latestEpisode }
+        if let ref = detail?.reference ?? activeTarget?.reference,
+           let stream = playback.history.streams.first(where: { $0.id == ref.id && $0.routeID == route.id }) {
+            return route.episodes.first { $0.episodeID == stream.episodeID }
+        }
+        return nil
+    }
+
+    var primaryPlayAction: (episode: SourceEpisodeReference, title: String)? {
+        guard let episodes = route?.episodes, !episodes.isEmpty else { return nil }
+        if let last = lastWatchedEpisode {
+            if episodeProgress(for: last)?.isCompleted == true,
+               let index = episodes.firstIndex(where: { $0.id == last.id }) {
+                let nextIndex = episodes.index(after: index)
+                if nextIndex < episodes.endIndex {
+                    let next = episodes[nextIndex]
+                    return (next, "下一集 · \(next.title)")
+                }
+                return (last, "重看 · \(last.title)")
+            }
+            return (last, "继续观看 · \(last.title)")
+        }
+        let first = episodes[0]
+        return (first, "立即播放 · \(first.title)")
+    }
+
+    var isInWatchlist: Bool {
+        guard let ref = detail?.reference ?? activeTarget?.reference else { return false }
+        return watchlist.contains(sourceID: ref.sourceID, sourceAnimeID: ref.sourceAnimeID)
+    }
+
+    func toggleWatchlist() {
+        guard let target = activeTarget else { return }
+        let ref = detail?.reference ?? target.reference
+        let match = standalone == nil ? search.selectedMatch : nil
+        let group = standalone == nil ? search.selectedGroup : nil
+        let title = detail?.title ?? match?.title ?? group?.primaryTitle ?? standalone?.title ?? ""
+        guard !title.isEmpty else { return }
+        let item = WatchlistItem(
+            canonicalID: target.groupID,
+            sourceID: ref.sourceID,
+            sourceAnimeID: ref.sourceAnimeID,
+            detailURL: ref.detailURL,
+            title: title,
+            coverURL: detail?.coverURL ?? match?.coverURL ?? group?.coverURL,
+            year: detail?.year ?? match?.year ?? group?.year,
+            seasonNumber: detail?.seasonNumber ?? match?.seasonNumber ?? group?.seasonNumber,
+            remarks: match?.remarks,
+            status: .watching
+        )
+        watchlist.toggle(item)
+    }
+
+    func episodeProgress(for episode: SourceEpisodeReference) -> EpisodeWatchProgress? {
+        if let progress = local[episode.id]?.progress {
+            return EpisodeWatchProgress(
+                position: progress.positionSeconds,
+                duration: progress.durationSeconds,
+                watchedAt: progress.lastPlayedAt
+            )
+        }
+        return playback.history.progress(for: episode)
+    }
+
     func selectSource(_ item: SourceSearchItem) {
         guard let group = search.selectedGroup, item.id != search.selectedMatch?.id else { return }
+        standalone = nil
         search.select(group, match: item)
     }
 
@@ -68,12 +208,37 @@ final class AnimeDetailViewModel {
         router.selectedRouteID = newRoute.id
         router.selectedEpisodeID = nil
         router.selectedDownloadEpisodeIDs.removeAll()
+        selectChunkContainingLastWatched()
+    }
+
+    func selectChunkContainingLastWatched() {
+        let episodes = orderedEpisodes
+        guard episodes.count > Self.episodeChunkSize else {
+            selectedChunkIndex = 0
+            return
+        }
+        if let last = lastWatchedEpisode, let idx = episodes.firstIndex(where: { $0.id == last.id }) {
+            selectedChunkIndex = idx / Self.episodeChunkSize
+        } else {
+            selectedChunkIndex = 0
+        }
     }
 
     // One SwiftUI task per visible selection. Reattachment after a fold reuses the detail,
     // but subscribes to the queue again to get the latest snapshot and offline assets.
     func observe(_ target: Selection) async {
-        guard target == selection, !Task.isCancelled else { return }
+        standalone = nil
+        await observeActive(target)
+    }
+
+    func observeStandalone(_ target: StandaloneTarget) async {
+        standalone = target
+        let selection = Selection(groupID: target.canonicalID, reference: target.reference)
+        await observeActive(selection)
+    }
+
+    private func observeActive(_ target: Selection) async {
+        guard target == activeTarget, !Task.isCancelled else { return }
         let id = UUID()
         observationID = id
         if target != loaded || response == nil {
@@ -88,6 +253,7 @@ final class AnimeDetailViewModel {
             local = [:]
             webEpisodes = []
             unavailableOffline = []
+            selectedChunkIndex = 0
             do {
                 let ref = target.reference
                 guard let provider = await sources.provider(for: ref.sourceID), provider.descriptor.isEnabled else {
@@ -108,7 +274,10 @@ final class AnimeDetailViewModel {
             }
         }
         if route == nil, let first = detail?.routes.first {
-            selectRoute(detail?.routes.first { !$0.isWebShareOnly && !$0.episodes.isEmpty } ?? first)
+            let preferred = detail?.routes.first { !$0.isWebShareOnly && !$0.episodes.isEmpty } ?? first
+            selectRoute(preferred)
+        } else {
+            selectChunkContainingLastWatched()
         }
         var completed: Set<UUID>?
         for await snapshot in await downloads.snapshots() {
@@ -136,7 +305,7 @@ final class AnimeDetailViewModel {
     }
 
     private func isCurrent(_ id: UUID, _ target: Selection) -> Bool {
-        !Task.isCancelled && observationID == id && selection == target
+        !Task.isCancelled && observationID == id && activeTarget == target
     }
 
     private func refreshLibrary(_ target: Selection, id: UUID) async {
@@ -234,12 +403,15 @@ final class AnimeDetailViewModel {
     }
 
     func download(_ single: SourceEpisodeReference? = nil) {
-        guard !submitting, let group = search.selectedGroup, let route, !route.isWebShareOnly,
-              let descriptor, let target = selection else { return }
+        guard !submitting, let route, !route.isWebShareOnly,
+              let descriptor, let target = activeTarget else { return }
+        let animeTitle = detail?.title ?? (standalone == nil ? search.selectedGroup?.primaryTitle : standalone?.title) ?? ""
+        guard !animeTitle.isEmpty else { return }
+        let coverURL = detail?.coverURL ?? (standalone == nil ? search.selectedGroup?.coverURL : nil)
         let episodes = single.map { [$0] } ?? selected
         let requests = episodes.filter { canDownload($0) }.map { episode in
-            DownloadRequest(jobID: UUID(), canonicalAnimeID: group.canonicalID, animeTitle: group.primaryTitle,
-                            coverURL: detail?.coverURL ?? group.coverURL, sourceID: descriptor.id,
+            DownloadRequest(jobID: UUID(), canonicalAnimeID: target.groupID, animeTitle: animeTitle,
+                            coverURL: coverURL, sourceID: descriptor.id,
                             sourceName: descriptor.displayName, routeID: route.id, routeName: route.name,
                             episodeRef: episode, createdAt: Date())
         }
@@ -252,7 +424,7 @@ final class AnimeDetailViewModel {
             for request in requests {
                 do {
                     try await downloads.enqueue(request)
-                    if selection == target && self.route?.id == route.id {
+                    if activeTarget == target && self.route?.id == route.id {
                         router.selectedDownloadEpisodeIDs.remove(request.episodeRef.episodeID)
                     }
                 } catch {
@@ -272,7 +444,7 @@ final class AnimeDetailViewModel {
     }
 
     func play(_ episode: SourceEpisodeReference, offline: Bool) {
-        guard belongsToRoute(episode), let target = selection else { return }
+        guard belongsToRoute(episode), let target = activeTarget else { return }
         cancelPlaybackRequest()
         playingID = episode.id
         playTask = Task {
@@ -286,7 +458,7 @@ final class AnimeDetailViewModel {
                 } else {
                     guard canPreview(episode) else { return }
                     let ticket = try await resolver.resolve(episode: episode, intent: .preview)
-                    guard !Task.isCancelled, selection == target, belongsToRoute(episode),
+                    guard !Task.isCancelled, activeTarget == target, belongsToRoute(episode),
                           ticket.episodeRef.id == episode.id else { return }
                     if ticket.kind == .webOnly {
                         webEpisodes.insert(episode.id)
@@ -304,10 +476,10 @@ final class AnimeDetailViewModel {
                     guard let detail, let route else { return }
                     try await playback.play(ticket: ticket, detail: detail, route: route)
                 }
-                guard !Task.isCancelled, selection == target, belongsToRoute(episode) else { return }
+                guard !Task.isCancelled, activeTarget == target, belongsToRoute(episode) else { return }
                 router.openPlayer(episodeID: episode.episodeID, sourceID: episode.sourceID, routeID: episode.routeID)
             } catch {
-                guard !Task.isCancelled, selection == target else { return }
+                guard !Task.isCancelled, activeTarget == target else { return }
                 message = (error as? AppError)?.errorDescription ?? "播放失败，请重试。"
             }
         }

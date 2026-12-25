@@ -14,19 +14,23 @@ struct AnimePosterCardView: View {
                 .overlay(alignment: .bottomLeading) {
                     Label("已下载 \(work.downloadedEpisodeCount) 集", systemImage: "arrow.down.circle.fill")
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .foregroundStyle(.white)
                         .background(.black.opacity(0.72), in: Capsule())
-                        .padding(8)
+                        .padding(6)
                 }
                 .overlay(alignment: .topTrailing) {
                     if work.hasMissingAssets {
                         Label("缺失", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption.bold())
-                            .padding(6)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .padding(.horizontal, 7).padding(.vertical, 4)
                             .foregroundStyle(.black)
                             .background(.yellow, in: Capsule())
-                            .padding(8)
+                            .padding(6)
                     }
                 }
                 .overlay {
@@ -39,14 +43,14 @@ struct AnimePosterCardView: View {
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(2, reservesSpace: true)
             ViewThatFits(in: .horizontal) {
-                HStack {
-                    source
+                HStack(spacing: 4) {
+                    source.lineLimit(1)
                     Spacer(minLength: 4)
-                    size
+                    size.lineLimit(1)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     source.lineLimit(1)
-                    size
+                    size.lineLimit(1)
                 }
             }
             .font(.caption)

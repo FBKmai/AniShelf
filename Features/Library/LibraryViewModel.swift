@@ -51,6 +51,12 @@ struct LibraryWatchStatus {
     }
 }
 
+enum LibrarySection: String, CaseIterable, Identifiable {
+    case offline = "离线番库"
+    case watchlist = "追番收藏"
+    var id: String { rawValue }
+}
+
 /// One instance per scene, shared by the library tab and its ShellRoute.work destination.
 @MainActor
 @Observable
@@ -66,7 +72,9 @@ final class LibraryViewModel {
     private let sources: SourceRegistry?
     private let resolver: (any MediaResolving)?
     var history: LocalHistory { playback.history }
+    let watchlist: WatchlistStore
     let covers: CoverCache
+    var section: LibrarySection = .offline
     var keyword = ""
     var filter: LibraryFilter = .all
     var sort: LibrarySort = .recentlyWatched
@@ -84,11 +92,12 @@ final class LibraryViewModel {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     init(service: any LibraryScreenServicing, playback: PlaybackSession, sources: SourceRegistry? = nil,
-         resolver: (any MediaResolving)? = nil) {
+         resolver: (any MediaResolving)? = nil, watchlist: WatchlistStore? = nil) {
         self.sources = sources
         self.resolver = resolver
         self.service = service
         self.playback = playback
+        self.watchlist = watchlist ?? WatchlistStore()
         covers = service.covers
     }
 
@@ -204,6 +213,37 @@ final class LibraryViewModel {
         }
         router.selectedWorkID = episode.workID
         router.openPlayer(episodeID: episode.episodeID, sourceID: episode.sourceID, routeID: episode.routeID)
+    }
+
+    func openOnlineDetail(reference: SourceAnimeReference, canonicalID: String, title: String, router: SceneRouter) {
+        router.openDetail(.sourceDetail(reference, canonicalID: canonicalID, title: title))
+    }
+
+    func isInWatchlist(work: LibraryWorkDTO) -> Bool {
+        work.isFavorite || watchlist.contains(canonicalID: work.canonicalID)
+    }
+
+    func toggleFavorite(for work: LibraryWorkDTO, firstEpisode: LibraryEpisodeDTO?) async {
+        let targetFavorite = !isInWatchlist(work: work)
+        try? await service.setFavorite(targetFavorite, workID: work.id)
+        if let episode = firstEpisode {
+            if targetFavorite {
+                watchlist.upsert(WatchlistItem(
+                    canonicalID: work.canonicalID,
+                    sourceID: episode.sourceID,
+                    sourceAnimeID: episode.sourceAnimeID,
+                    detailURL: nil,
+                    title: work.title,
+                    coverURL: work.coverRemoteURL,
+                    status: .watching
+                ))
+            } else {
+                watchlist.remove(sourceID: episode.sourceID, sourceAnimeID: episode.sourceAnimeID)
+            }
+        } else if !targetFavorite, let existing = watchlist.item(canonicalID: work.canonicalID) {
+            watchlist.remove(sourceID: existing.sourceID, sourceAnimeID: existing.sourceAnimeID)
+        }
+        await refresh()
     }
 
     func remove(workID: UUID, assetID: UUID?, keepProgress: Bool) async throws {

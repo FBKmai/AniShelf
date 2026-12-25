@@ -19,13 +19,19 @@ struct DownloadStorageBar: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Label("存储空间", systemImage: "internaldrive").font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text(expanded ? "收起" : "按作品查看").font(.caption)
+                            Label("存储空间", systemImage: "internaldrive")
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Spacer(minLength: 4)
+                            Text(expanded ? "收起" : "按作品查看")
+                                .font(.caption)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                             Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
                         }
                         ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 14) {
+                            HStack(spacing: 12) {
                                 metric("离线文件", summary.totalOfflineBytes)
                                 Divider()
                                 metric("封面缓存", summary.coverCacheBytes)
@@ -74,10 +80,16 @@ struct DownloadStorageBar: View {
 
     private func metric(_ name: String, _ bytes: Int64) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(name).font(.caption).foregroundStyle(.secondary)
-            Text(downloadSize(bytes)).font(.subheadline.weight(.semibold).monospacedDigit())
+            Text(name)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(downloadSize(bytes))
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
-        .fixedSize(horizontal: true, vertical: false)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }

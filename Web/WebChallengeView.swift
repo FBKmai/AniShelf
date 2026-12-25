@@ -34,42 +34,41 @@ private struct ChallengeContent: View {
     @State private var message: String?
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(request.sourceName).font(.headline)
-                    Text(request.reason).font(.subheadline)
-                    if let session, let origin = URL(string: session.scope.origin), let host = origin.host {
-                        let port = origin.port.map { ":\($0)" } ?? ""
-                        Label("https://\(host)\(port)", systemImage: "lock.fill")
-                            .font(.callout.monospaced()).foregroundStyle(.secondary)
-                            .environment(\.layoutDirection, .leftToRight)
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(request.sourceName).font(.headline).lineLimit(2)
+                Text(request.reason).font(.subheadline)
+                if let session, let origin = URL(string: session.scope.origin), let host = origin.host {
+                    let port = origin.port.map { ":\($0)" } ?? ""
+                    Label("https://\(host)\(port)", systemImage: "lock.fill")
+                        .font(.callout.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .environment(\.layoutDirection, .leftToRight)
                 }
-                .padding()
-                Divider()
-                if let session {
-                    ChallengeBrowser(session: session, url: request.challengeURL, loaded: $loaded, message: $message)
-                        .disabled(syncing)
-                } else {
-                    Spacer()
-                }
-                Divider()
-                VStack(spacing: 10) {
-                    if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
-                    Button { confirm() } label: {
-                        Text("我已完成验证").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!loaded || session == nil)
-                    Button("稍后处理") { finish(.failure(.cancelled)) }
-                }
-                .padding()
-                .disabled(syncing || completed)
             }
-            .padding(geometry.safeAreaInsets)
-            .frame(width: geometry.size.width, height: geometry.size.height)
+            .padding()
+            Divider()
+            if let session {
+                ChallengeBrowser(session: session, url: request.challengeURL, loaded: $loaded, message: $message)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .disabled(syncing)
+            } else {
+                Spacer()
+            }
+            Divider()
+            VStack(spacing: 10) {
+                if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+                Button { confirm() } label: {
+                    Text("我已完成验证").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!loaded || session == nil)
+                Button("稍后处理") { finish(.failure(.cancelled)) }
+            }
+            .padding()
+            .disabled(syncing || completed)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .interactiveDismissDisabled(syncing)
         .onAppear { open() }
         .onDisappear { finish(.failure(.cancelled), close: false) }

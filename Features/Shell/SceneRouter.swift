@@ -4,6 +4,7 @@ import Observation
 enum ShellRoute: Hashable, Sendable {
     case work(UUID)
     case aggregatedGroup(String)
+    case sourceDetail(SourceAnimeReference, canonicalID: String, title: String)
 }
 
 /// Owned once per window by the scene, never by a tab or a layout branch.
@@ -22,6 +23,7 @@ final class SceneRouter {
     var searchResults: [AggregatedAnimeGroup] = []
     var selectedDownloadEpisodeIDs: Set<String> = []
     var isPlayerPresented = false
+    var isMiniPlayerVisible = false
     var activeChallenge: ChallengeRequest?
     var scrollAnchorID: String?
     var showInspector = false
@@ -57,6 +59,9 @@ final class SceneRouter {
         switch route {
         case .work(let id): selectedWorkID = id
         case .aggregatedGroup(let id): selectedAggregatedGroupID = id
+        case .sourceDetail(let reference, let canonicalID, _):
+            selectedSourceID = reference.sourceID
+            selectedAggregatedGroupID = canonicalID
         case nil: break
         }
     }
@@ -79,7 +84,23 @@ final class SceneRouter {
         selectedEpisodeID = episodeID
         selectedSourceID = sourceID
         selectedRouteID = routeID
+        isMiniPlayerVisible = false
         isPlayerPresented = true
+    }
+
+    func minimizePlayer() {
+        isPlayerPresented = false
+        isMiniPlayerVisible = true
+    }
+
+    func expandPlayer() {
+        isMiniPlayerVisible = false
+        isPlayerPresented = true
+    }
+
+    func dismissPlayer() {
+        isPlayerPresented = false
+        isMiniPlayerVisible = false
     }
 
     func toggleDownloadEpisode(_ episodeID: String) {

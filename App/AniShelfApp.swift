@@ -22,7 +22,11 @@ private struct ShelfWindow: View {
         if let root = recovered ?? delegate.root {
             ShelfContent(root: root)
                 .onChange(of: phase) { _, next in
-                    if root.router.isPlayerPresented { root.playback.handleScenePhaseChange(next) }
+                    if root.router.isPlayerPresented
+                        || root.router.isMiniPlayerVisible
+                        || root.playback.player.currentItem != nil {
+                        root.playback.handleScenePhaseChange(next)
+                    }
                 }
         } else {
             ContentUnavailableView {
@@ -40,12 +44,15 @@ private struct ShelfWindow: View {
 private struct ShelfContent: View {
     let root: CompositionRoot
 
+    private var activeWorkTitle: String? {
+        root.libraryModel.works.first { $0.id == root.router.selectedWorkID }?.title
+    }
+
     var body: some View {
         Group {
-            // The shell's built-in overlay already owns a controller. Replace the
-            // presentation, not the session, so AVPlayer is attached exactly once.
+            // Keep AVPlayer attached to a single video surface at a time.
             if root.router.isPlayerPresented {
-                PlayerScreenView(session: root.playback, router: root.router)
+                PlayerScreenView(session: root.playback, router: root.router, workTitle: activeWorkTitle)
             } else {
                 AdaptiveShellView(router: root.router, playback: root.playback) { tab in
                     switch tab {
@@ -64,15 +71,24 @@ private struct ShelfContent: View {
                         SettingsDetailView(model: root.settingsModel)
                     case .aggregatedGroup(let id):
                         AnimeDetailView(groupID: id, model: root.detailModel)
+                    case .sourceDetail(let reference, let canonicalID, let title):
+                        AnimeDetailView(reference: reference, canonicalID: canonicalID, title: title, model: root.detailModel)
                     }
                 } playerCompanion: {
                     EmptyView()
                 } challenge: { request in
                     ScopedChallenge(root: root, request: request).id(request.id)
+                } miniPlayer: {
+                    MiniPlayerBarView(session: root.playback, router: root.router, workTitle: activeWorkTitle)
                 }
             }
         }
         .environment(\.posterCache, root.covers)
+        .onChange(of: root.router.isPlayerPresented) { wasPresented, isPresented in
+            if !wasPresented && isPresented {
+                root.playback.requestDisplayRestore()
+            }
+        }
         .onChange(of: root.router.activeChallenge?.id) { _, id in
             if id == nil { root.presentNextChallenge() }
         }
@@ -88,19 +104,10 @@ private struct ShelfContent: View {
 @MainActor
 private struct SettingsTab: View {
     let model: SettingsViewModel
-    @Environment(\.duoLayoutMetrics) private var metrics
-    @Environment(SceneRouter.self) private var router
     @State private var showingAccounts = false
 
     var body: some View {
-        Group {
-            if ShellPanes(metrics).secondary != nil {
-                SettingsSidebarView(model: model)
-            } else {
-                SettingsScreenView(model: model)
-                    .onAppear { router.setPath([], for: .settings) }
-            }
-        }
+        SettingsSidebarView(model: model)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
