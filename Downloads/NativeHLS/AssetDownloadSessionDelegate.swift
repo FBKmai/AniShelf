@@ -158,7 +158,7 @@ final class AssetDownloadSessionDelegate: NSObject, AVAssetDownloadDelegate {
                 switch URLError.Code(rawValue: current.code) {
                 case .cancelled: return .cancelled
                 case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
-                     .dnsLookupFailed, .dataNotAllowed: return .networkUnavailable
+                     .dnsLookupFailed, .dataNotAllowed, .backgroundSessionWasDisconnected: return .networkUnavailable
                 case .timedOut: return .sourceTimeout(sourceID: sourceID)
                 default: break
                 }

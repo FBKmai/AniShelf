@@ -34,9 +34,20 @@ struct LziDTO: Decodable, Sendable {
         let metadata = SourceMetadataHeuristics.extract(from: vod)
         let reference = SourceAnimeReference(sourceID: source.id, sourceAnimeID: vod.vodID, detailURL: nil)
         return SourceSearchItem(reference: reference, title: vod.vodName, alternateTitles: [],
-                                coverURL: SourceURLBuilder.coverURL(vod.vodPic, for: source),
+                                coverURL: Self.poster(vod.vodPic, for: source),
                                 year: metadata.year, seasonNumber: metadata.seasonNumber, workKind: metadata.workKind,
                                 remarks: vod.vodRemarks, episodeCountHint: nil)
+    }
+
+    // Image permissions are independent of media. Re-pointed sources never inherit
+    // the built-in poster CDN, and relative paths still resolve on the site origin.
+    private static func poster(_ path: String?, for source: SourceDescriptor) -> URL? {
+        var images = source
+        if source.isBuiltIn, HostValidator.sameOrigin(source.baseURL, LziSource.defaultDescriptor.baseURL) {
+            images.allowedHosts.subtract(LziSource.mediaHosts)
+            images.allowedHosts.formUnion(LziSource.posterHosts)
+        }
+        return SourceURLBuilder.coverURL(path, for: images)
     }
 
     func detail(for source: SourceDescriptor, reference: SourceAnimeReference) throws -> SourceAnimeDetail {

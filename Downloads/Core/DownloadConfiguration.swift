@@ -1,6 +1,15 @@
 import Foundation
 
-struct DownloadConfiguration: Sendable, Codable {
+struct DownloadConfiguration: Sendable, Codable, Equatable {
+    // Same persistence key as CompositionRoot's settings writer. Only changes
+    // since construction should override an explicitly supplied initial policy.
+    static var saved: DownloadConfiguration? {
+        guard let data = UserDefaults.standard.data(forKey: "downloadConfiguration.v1") else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    static let waitingForWiFi = "正在等待 Wi-Fi。可在设置中关闭“仅在 Wi-Fi 下下载”。"
+
     var maxConcurrentJobs = 2
     var maxConcurrentPerSource = 1
     var maxAutoRetries = 3

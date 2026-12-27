@@ -33,13 +33,13 @@ struct PlayerLayout {
     init(_ metrics: DuoLayoutMetrics) {
         let panes = ShellPanes(metrics)
         let safe = panes.sheet
+        isCreased = metrics.division.isActive
 
         if metrics.mode == .halfFoldedHorizontalSplit {
             let first = panes.primary
             isTabletop = true
             isBookFold = false
             isSideDrawer = false
-            isCreased = true
             // Tabletop pose: video ALWAYS stays on the upright top half above the hinge.
             immersive = first
             video = first
@@ -56,7 +56,6 @@ struct PlayerLayout {
             isTabletop = false
             isBookFold = true
             isSideDrawer = true
-            isCreased = true
             immersive = first
             video = first
             if let second = panes.secondary, second.width >= 220, second.height >= 180 {
@@ -72,7 +71,6 @@ struct PlayerLayout {
             isTabletop = false
             isBookFold = false
             isSideDrawer = false
-            isCreased = false
             creaseGap = 0
             immersive = safe
             video = safe
@@ -86,7 +84,6 @@ struct PlayerLayout {
             isTabletop = false
             isBookFold = false
             isSideDrawer = true
-            isCreased = false
             creaseGap = 0
             immersive = safe
             video = split.remainder
@@ -99,7 +96,6 @@ struct PlayerLayout {
             isTabletop = false
             isBookFold = false
             isSideDrawer = false
-            isCreased = false
             creaseGap = 0
             immersive = safe
             video = split.slice
@@ -108,12 +104,29 @@ struct PlayerLayout {
         }
     }
 
-    func activeWidthTier(showingSecondary: Bool) -> PlayerWidthTier {
-        PlayerWidthTier(width: (showingSecondary ? video : immersive).width)
+    func activeWidthTier(showingSecondary: Bool, insets: EdgeInsets = EdgeInsets()) -> PlayerWidthTier {
+        let stage = showingSecondary ? video : immersive
+        return PlayerWidthTier(width: stage.width - insets.leading - insets.trailing)
     }
 }
 
 extension DuoLayoutMetrics {
+    /// Only reserve the overlap inside this pane. Safe areas and hardware cutouts
+    /// can describe the same obstruction; take the larger inset, never their sum.
+    func playerInsets(in pane: CGRect, layoutDirection: LayoutDirection) -> EdgeInsets {
+        let local = occlusions.map { $0.offsetBy(dx: -pane.minX, dy: -pane.minY) }
+        let cutout = DuoDivisionReader.occlusionInsets(for: local, in: pane.size)
+        let rtl = layoutDirection == .rightToLeft
+        let left = pane.minX, right = containerSize.width - pane.maxX
+        let safe = windowSafeAreaInsets
+        return EdgeInsets(
+            top: max(cutout.top, safe.top - pane.minY),
+            leading: max(rtl ? cutout.trailing : cutout.leading, safe.leading - (rtl ? right : left)),
+            bottom: max(cutout.bottom, safe.bottom - (containerSize.height - pane.maxY)),
+            trailing: max(rtl ? cutout.leading : cutout.trailing, safe.trailing - (rtl ? left : right))
+        )
+    }
+
     /// A zero-size secondary frame keeps the split container on its two-pane path,
     /// even in immersive mode. The primary bridge stays mounted when the drawer moves.
     func playerFrames(video: CGRect, drawer: CGRect = .zero) -> Self {

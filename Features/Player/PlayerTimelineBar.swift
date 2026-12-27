@@ -11,7 +11,7 @@ struct PlayerTimelineBar: View {
     let onSeek: @MainActor (Double) -> Void
     var onScrubbingChanged: (@MainActor (Bool) -> Void)? = nil
 
-    @State private var scrubbingPosition: Double?
+    @GestureState private var scrubbingPosition: Double? = nil
     @State private var showRemaining = false
 
     private var effectivePosition: Double {
@@ -36,7 +36,7 @@ struct PlayerTimelineBar: View {
                 .font(.caption.monospacedDigit().weight(.medium))
                 .foregroundStyle(.white)
                 .lineLimit(1)
-                .fixedSize()
+                .minimumScaleFactor(0.5)
 
             GeometryReader { proxy in
                 let width = max(1, proxy.size.width)
@@ -66,33 +66,29 @@ struct PlayerTimelineBar: View {
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
-                        .onChanged { value in
+                        .updating($scrubbingPosition) { value, position, _ in
                             guard duration.isFinite, duration > 0 else { return }
                             let fraction = min(1, max(0, value.location.x / width))
-                            let wasScrubbing = scrubbingPosition != nil
-                            scrubbingPosition = fraction * duration
-                            if !wasScrubbing {
-                                onScrubbingChanged?(true)
-                            }
+                            position = fraction * duration
                         }
                         .onEnded { value in
-                            defer {
-                                scrubbingPosition = nil
-                                onScrubbingChanged?(false)
-                            }
                             guard duration.isFinite, duration > 0 else { return }
                             let fraction = min(1, max(0, value.location.x / width))
                             onSeek(fraction * duration)
                         }
                 )
             }
+            .frame(minWidth: 60)
             .frame(height: compact ? 32 : 36)
+            // GestureState resets on cancellation too (rotation, system interruption).
+            .onChange(of: scrubbingPosition != nil) { _, active in onScrubbingChanged?(active) }
+            .onDisappear { onScrubbingChanged?(false) }
             .accessibilityElement(children: .ignore)
             .accessibilityIdentifier("player.scrubber")
             .accessibilityLabel("播放进度")
             .accessibilityValue("\(Self.formatTime(effectivePosition))，共 \(Self.formatTime(duration))")
             .accessibilityAdjustableAction { direction in
-                guard duration > 0 else { return }
+                guard duration.isFinite, duration > 0 else { return }
                 let step: Double = 10
                 switch direction {
                 case .increment: onSeek(min(duration, effectivePosition + step))
@@ -108,7 +104,7 @@ struct PlayerTimelineBar: View {
                     .font(.caption.monospacedDigit().weight(.medium))
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(1)
-                    .fixedSize()
+                    .minimumScaleFactor(0.5)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(showRemaining ? "剩余时间" : "总时长")
@@ -125,8 +121,8 @@ struct PlayerTimelineBar: View {
     }
 
     static func formatTime(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "00:00" }
-        let total = Int(seconds.rounded(.down))
+        guard seconds.isFinite, seconds >= 0,
+              let total = Int(exactly: seconds.rounded(.down)) else { return "00:00" }
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let secs = total % 60

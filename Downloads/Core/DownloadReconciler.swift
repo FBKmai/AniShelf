@@ -6,7 +6,13 @@ protocol BackgroundTransferEngine: TransferEngine {
                                        completionHandler: @escaping @MainActor @Sendable () -> Void) async
 }
 
-extension DirectFileDownloadEngine: BackgroundTransferEngine {}
+// File downloads replace the system task on resume. A network failure may
+// also leave a usable checkpoint that cancelling would immediately delete.
+protocol CheckpointTransferEngine: TransferEngine {
+    func currentHandle(for id: UUID) async -> TransferHandle?
+}
+
+extension DirectFileDownloadEngine: BackgroundTransferEngine, CheckpointTransferEngine {}
 
 struct DownloadReconciler: Sendable {
     let repository: any LibraryRepositoryProtocol
@@ -36,7 +42,16 @@ struct DownloadReconciler: Sendable {
         // Do not infer that a transfer is missing if one of the engine queries failed.
         var restored: [OfflineAssetType: [UUID: TransferHandle]] = [:]
         for (kind, engine) in engines { restored[kind] = try await engine.restoreTransfers() }
-        let blocked = Set(snapshots.filter { $0.state == .waitingForVerification }.map(\.sourceID))
+        // Older Lzi direct tickets requested verification before the first probe.
+        // Re-resolve through the current provider, never reuse a stale session/task
+        // or grant a capability here. Unblock the source before scheduling siblings.
+        let legacyWaits = Set(jobs.filter {
+            $0.request.sourceID == LziSource.defaultDescriptor.id && $0.request.episodeRef.isDirectMedia &&
+            ($0.snapshot.state == .waitingForVerification || $0.snapshot.state == .waitingForLogin)
+        }.map(\.snapshot.id))
+        let blocked = Set(snapshots.filter {
+            $0.state == .waitingForVerification && !legacyWaits.contains($0.id)
+        }.map(\.sourceID))
         var active: [DownloadJobSnapshot] = []
         var result = Result()
         for var job in jobs {
@@ -46,7 +61,9 @@ struct DownloadReconciler: Sendable {
                 try await repository.removeJob(jobID: id)
                 continue
             }
-            if ![DownloadState.completed, .cancelled, .missing].contains(original.state) {
+            if legacyWaits.contains(id) {
+                try job.transition(to: .queued)
+            } else if [DownloadState.queued, .resolving, .downloading, .verifying, .paused].contains(original.state) {
                 let kind = original.assetType ?? restored.first(where: { $0.value[id] != nil })?.key
                 if let kind, let handle = restored[kind]?.removeValue(forKey: id),
                    let engine = engines[kind] {
@@ -64,9 +81,16 @@ struct DownloadReconciler: Sendable {
                             if job.snapshot.state == .resolving { try job.transition(to: .downloading) }
                             active.append(job.snapshot)
                         } else {
-                            try await engine.pause(handle)
-                            job.handle = TransferHandle(id: handle.id, engineKind: kind,
-                                                        systemTaskIdentifier: nil, createdAt: handle.createdAt)
+                            do {
+                                try await engine.pause(handle)
+                                job.handle = TransferHandle(id: handle.id, engineKind: kind,
+                                                            systemTaskIdentifier: nil, createdAt: handle.createdAt)
+                            } catch AppError.downloadFailed {
+                                // allTasks raced completion/validation. Don't fail the
+                                // entire restore because this task can no longer pause.
+                                job.handle = nil
+                                if eligible { result.awaitingDelivery[id] = kind }
+                            }
                         }
                     }
                 }
@@ -74,7 +98,7 @@ struct DownloadReconciler: Sendable {
             if job.handle?.systemTaskIdentifier == nil,
                [DownloadState.resolving, .downloading, .verifying].contains(original.state) {
                 if job.handle == nil, original.state != .resolving {
-                    result.awaitingDelivery[id] = original.assetType
+                    result.awaitingDelivery[id] = job.snapshot.assetType
                 }
                 try job.transition(to: .queued)
             }

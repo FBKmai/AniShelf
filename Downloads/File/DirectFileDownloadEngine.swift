@@ -79,6 +79,7 @@ actor DirectFileDownloadEngine: TransferEngine {
     // allTasks can omit a finished task whose delegate callbacks are still queued.
     // Retain its key until completion or explicit retry, but never report it as live.
     private var missing: Set<UUID> = []
+    private var lastProgress: [Key: ContinuousClock.Instant] = [:]
     private var pausing: Set<Key> = []
     private var pauseData: [Key: Data] = [:]
     private var staged: [Key: Result<URL, AppError>] = [:]
@@ -178,6 +179,13 @@ actor DirectFileDownloadEngine: TransferEngine {
         return job.handle
     }
 
+    func currentHandle(for id: UUID) -> TransferHandle? {
+        guard let job = jobs[id] else { return nil }
+        if active[id]?.state == .running { return job.handle }
+        guard job.taskID == nil, let data = try? store.load(for: id), !data.isEmpty else { return nil }
+        return job.handle
+    }
+
     func pause(_ handle: TransferHandle) async throws {
         if active[handle.id] == nil { _ = try await reconcile() }
         guard handle.engineKind == kind, let task = active[handle.id], let key = Key(task: task),
@@ -191,12 +199,23 @@ actor DirectFileDownloadEngine: TransferEngine {
             task.cancel(byProducingResumeData: { continuation.resume(returning: $0) })
         }
         // Cancel, or a successful finish, may have won the race during the await.
-        guard var job = jobs[key.jobID], job.taskID == key.taskID else { return }
+        guard var job = jobs[key.jobID], job.taskID == key.taskID else {
+            // Do not let the coordinator write .paused over a queued terminal event.
+            throw AppError.downloadFailed(reason: "任务已结束")
+        }
         discardStaged(key)
+        lastProgress[key] = nil
         active[job.id] = nil
         job.taskID = nil
         jobs[job.id] = job
-        try checkpoint(job, data: data ?? pauseData[key], response: task.response as? HTTPURLResponse)
+        do {
+            try checkpoint(job, data: data ?? pauseData[key], response: task.response as? HTTPURLResponse)
+        } catch {
+            // The URLSession task is already cancelled: there will be no more progress.
+            let failure = AppError.persistenceFailed(reason: "无法保存暂停进度")
+            send(.failed(jobID: job.id, error: failure))
+            throw failure
+        }
         send(.stateChanged(jobID: job.id, state: .paused, message: nil))
     }
 
@@ -215,6 +234,12 @@ actor DirectFileDownloadEngine: TransferEngine {
 
     func resume(_ handle: TransferHandle) async throws {
         let session = try connect()
+        if handle.engineKind == kind, let task = active[handle.id], task.state == .suspended,
+           let job = jobs[handle.id], job.taskID == task.taskIdentifier {
+            task.resume()
+            send(.stateChanged(jobID: job.id, state: .downloading, message: nil))
+            return
+        }
         guard handle.engineKind == kind, let job = jobs[handle.id], job.taskID == nil || missing.contains(handle.id) else {
             throw AppError.downloadFailed(reason: "任务不可恢复")
         }
@@ -236,6 +261,7 @@ actor DirectFileDownloadEngine: TransferEngine {
             }
             guard jobs[handle.id] == nil else { return }
         }
+        lastProgress = lastProgress.filter { $0.key.jobID != handle.id }
         for key in staged.keys where key.jobID == handle.id { discardStaged(key) }
         try store.removeJob(handle.id)
         send(.stateChanged(jobID: handle.id, state: .cancelled, message: nil))
@@ -260,15 +286,22 @@ actor DirectFileDownloadEngine: TransferEngine {
                 task.cancel()
                 continue
             }
+            guard task.state == .running || task.state == .suspended else { continue }
             unmatched[key.jobID] = nil
             missing.remove(key.jobID)
             active[key.jobID] = task
-            if task.state == .suspended { task.resume() }
         }
         for (id, taskID) in unmatched where jobs[id]?.taskID == taskID && active[id] == nil {
             missing.insert(id)
         }
         var handles = jobs.mapValues(\.handle)
+        // Never resume behind the scheduler's back (paused / offline / Wi-Fi only).
+        for (id, task) in active where task.state == .suspended {
+            if var job = jobs[id] {
+                job.taskID = nil
+                handles[id] = job.handle
+            }
+        }
         for id in missing {
             if var job = jobs[id], try store.load(for: id) != nil {
                 job.taskID = nil
@@ -305,6 +338,12 @@ actor DirectFileDownloadEngine: TransferEngine {
         switch event {
         case let .progress(key, written, expected):
             guard jobs[key.jobID]?.taskID == key.taskID, !pausing.contains(key) else { return }
+            // Avoid building an unbounded queue of SwiftData fetches ahead
+            // of completion. Always deliver the first and final byte reports.
+            let now = ContinuousClock().now
+            if let last = lastProgress[key], last.duration(to: now) < .milliseconds(200),
+               expected <= 0 || written < expected { return }
+            lastProgress[key] = now
             let fraction = expected > 0 ? min(1, max(0, Double(written) / Double(expected))) : 0
             send(.progress(jobID: key.jobID, progress: fraction, downloadedBytes: written,
                            expectedBytes: expected > 0 ? expected : nil))
@@ -324,6 +363,7 @@ actor DirectFileDownloadEngine: TransferEngine {
     }
 
     private func finish(_ key: Key, response: HTTPURLResponse?, error: AppError?, data: Data?) {
+        lastProgress[key] = nil
         defer { discardStaged(key) }
         guard var job = jobs[key.jobID], job.taskID == key.taskID else { return }
         missing.remove(key.jobID)

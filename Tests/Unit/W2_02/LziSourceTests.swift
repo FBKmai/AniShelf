@@ -55,11 +55,12 @@ final class LziSourceTests: XCTestCase {
             XCTAssertEqual(call.request.value(forHTTPHeaderField: "Referer"), "https://lzizy.net/")
             XCTAssertEqual(call.policy.referer?.absoluteString, "https://lzizy.net/")
             XCTAssertEqual(call.policy.allowedHosts, ["lzizy.net"])
+            XCTAssertTrue(call.policy.prefersDirect)
             XCTAssertNil(call.policy.cookieScope)
         }
     }
 
-    func testDetailPairsBeforeSortingAndReturnsUnverifiedHLSOrWebOnly() async throws {
+    func testDetailPairsBeforeSortingAndReturnsNativeHLSCandidateOrWebOnly() async throws {
         let client = MockClient([Self.detail])
         let source = LziSource(client: client)
         let reference = SourceAnimeReference(sourceID: "lzizy", sourceAnimeID: "159554", detailURL: nil)
@@ -86,9 +87,10 @@ final class LziSourceTests: XCTestCase {
         XCTAssertEqual(web.url.absoluteString, "https://v.lzcdn31.com/share/abc")
         let hls = try await source.resolve(episode: XCTUnwrap(direct.episodes.first), intent: .offlineDownload)
         XCTAssertEqual(hls.kind, .hls)
-        XCTAssertEqual(hls.offlineCapability, .requiresVerification)
+        XCTAssertEqual(hls.offlineCapability, .nativeHLS)
         XCTAssertEqual(hls.url.absoluteString, "https://v.lzcdn31.com/abc/index.m3u8")
         XCTAssertEqual(hls.requestPolicy.allowedHosts, ["v.lzcdn31.com"])
+        XCTAssertTrue(hls.requestPolicy.prefersDirect)
         XCTAssertNil(hls.sessionScope)
         let calls = await client.calls
         XCTAssertEqual(calls.count, 1)

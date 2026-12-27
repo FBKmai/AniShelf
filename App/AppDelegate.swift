@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         guard let root, !root.testing else { completionHandler(); return }
         let engine: any BackgroundTransferEngine
         switch identifier {
-        case NativeHLSDownloadEngine.backgroundIdentifier: engine = root.hls
+        case NativeHLSDownloadEngine.backgroundIdentifier, RoutedHLSDownloads.directIdentifier: engine = root.hls
         case DirectFileDownloadEngine.backgroundIdentifier: engine = root.files
         default: completionHandler(); return
         }

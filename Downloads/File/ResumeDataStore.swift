@@ -36,10 +36,11 @@ struct ResumeDataStore: Sendable {
           catch CocoaError.fileNoSuchFile { return [:] }
         var jobs: [UUID: DirectFileJob] = [:]
         for file in files where file.pathExtension == "job" {
-            let job = try JSONDecoder().decode(DirectFileJob.self, from: Data(contentsOf: file))
-            guard file.lastPathComponent == jobFile(job.id).lastPathComponent else {
-                throw AppError.persistenceFailed(reason: "下载任务标识不匹配")
-            }
+            // A malformed per-job checkpoint must not block the entire queue,
+            // including HLS. Propagate actual read errors (e.g. protected data).
+            let data = try Data(contentsOf: file)
+            guard let job = try? JSONDecoder().decode(DirectFileJob.self, from: data),
+                  file.lastPathComponent == jobFile(job.id).lastPathComponent else { continue }
             jobs[job.id] = job
         }
         return jobs

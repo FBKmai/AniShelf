@@ -9,7 +9,8 @@ enum DuoDivisionReader {
     static func read(from proxy: GeometryProxy) -> ActiveDivisionRegion {
         #if DUO_SDK
         if #available(iOS 27.1, *) {
-            for reserved in proxy.reservedRegions(kind: .division) {
+            // Pane frames use physical x coordinates. The policy assigns leading once.
+            for reserved in proxy.reservedRegions(kind: .division, layoutDirectionBehavior: .fixed) {
                 let division = region(for: reserved.frame, in: proxy.size)
                 if division.isActive { return division }
             }
@@ -31,7 +32,7 @@ enum DuoDivisionReader {
         if #available(iOS 27.1, *) {
             let bounds = CGRect(origin: .zero, size: proxy.size)
             guard !bounds.isEmpty else { return [] }
-            return proxy.reservedRegions(kind: .occlusion).compactMap { reserved in
+            return proxy.reservedRegions(kind: .occlusion, layoutDirectionBehavior: .fixed).compactMap { reserved in
                 let rect = reserved.frame
                 guard rect.minX.isFinite, rect.minY.isFinite, rect.maxX.isFinite, rect.maxY.isFinite,
                       !rect.isEmpty, !rect.isInfinite else { return nil }
@@ -43,7 +44,8 @@ enum DuoDivisionReader {
         return []
     }
 
-    static func occlusionInsets(for occlusions: [CGRect], in size: CGSize) -> EdgeInsets {
+    static func occlusionInsets(for occlusions: [CGRect], in size: CGSize,
+                                layoutDirection: LayoutDirection = .leftToRight) -> EdgeInsets {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
             return EdgeInsets()
         }
@@ -62,9 +64,11 @@ enum DuoDivisionReader {
             let distLeading = rect.minX
             let distTrailing = size.width - rect.maxX
             let nearest = min(distTop, distBottom, distLeading, distTrailing)
-            if nearest == distTop, rect.maxY < size.height * 0.5 {
+            // At a corner reserve the shorter depth, not the full length of a side bar.
+            let preferSide = rect.width < rect.height && min(distLeading, distTrailing) == nearest
+            if !preferSide, nearest == distTop, rect.maxY < size.height * 0.5 {
                 top = max(top, rect.maxY)
-            } else if nearest == distBottom, rect.minY > size.height * 0.5 {
+            } else if !preferSide, nearest == distBottom, rect.minY > size.height * 0.5 {
                 bottom = max(bottom, size.height - rect.minY)
             } else if nearest == distLeading, rect.maxX < size.width * 0.5 {
                 leading = max(leading, rect.maxX)
@@ -72,6 +76,8 @@ enum DuoDivisionReader {
                 trailing = max(trailing, size.width - rect.minX)
             }
         }
-        return EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing)
+        let rtl = layoutDirection == .rightToLeft
+        return EdgeInsets(top: top, leading: rtl ? trailing : leading,
+                          bottom: bottom, trailing: rtl ? leading : trailing)
     }
 }

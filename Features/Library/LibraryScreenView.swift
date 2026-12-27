@@ -5,7 +5,7 @@ import SwiftUI
 struct LibraryScreenView: View {
     @Bindable var model: LibraryViewModel
     @Environment(SceneRouter.self) private var router
-    @Environment(\.duoLayoutMetrics) private var metrics
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
     @State private var playbackError = false
     @State private var playbackMessage = ""
@@ -23,16 +23,15 @@ struct LibraryScreenView: View {
                 }
                 continueWatching
                 Picker("番库视图", selection: $model.section) {
-                    Text("离线番库").tag(LibrarySection.offline)
-                    Text(model.watchlist.items.isEmpty ? "追番收藏" : "追番收藏 (\(model.watchlist.items.count))")
-                        .tag(LibrarySection.watchlist)
+                    Text(typeSize.isAccessibilitySize ? "离线" : "离线番库").tag(LibrarySection.offline)
+                    Text(watchlistLabel).tag(LibrarySection.watchlist)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
 
                 if model.section == .watchlist {
                     WatchlistGridView(model: model)
-                        .padding(.horizontal)
+                        .padding(.horizontal, 12)
                 } else if model.revision == 0 {
                     if model.loadError == nil {
                         ProgressView("正在读取番库…").frame(maxWidth: .infinity)
@@ -54,7 +53,7 @@ struct LibraryScreenView: View {
                         emptyLibrary
                     } else {
                         controls.padding(.horizontal)
-                        posterWall.padding(.horizontal)
+                        posterWall.padding(.horizontal, 12)
                     }
                 }
             }
@@ -70,7 +69,7 @@ struct LibraryScreenView: View {
                 }
             }
         }
-        .searchable(text: $model.keyword, prompt: "搜索本地番剧、别名或来源")
+        .searchable(text: $model.keyword, prompt: "番名、别名或来源")
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await model.refresh() }
         .task(id: router.selectedTab == .library && !router.isPlayerPresented && phase == .active) {
@@ -84,6 +83,12 @@ struct LibraryScreenView: View {
         } message: {
             Text(playbackMessage)
         }
+    }
+
+    private var watchlistLabel: String {
+        let count = model.watchlist.items.count
+        if count == 0 { return typeSize.isAccessibilitySize ? "追番" : "追番收藏" }
+        return "追番 (\(count))"
     }
 
     private enum Recent: Identifiable {
@@ -112,14 +117,6 @@ struct LibraryScreenView: View {
         return items.sorted { $0.date > $1.date }.filter { seen.insert($0.id).inserted }
     }
 
-    private var recentCardWidth: CGFloat {
-        let paneWidth = metrics.primaryFrame.width
-        if paneWidth > 0 {
-            return min(288, max(216, paneWidth - 48))
-        }
-        return 252
-    }
-
     @ViewBuilder
     private var continueWatching: some View {
         let recent = recentItems
@@ -140,7 +137,8 @@ struct LibraryScreenView: View {
                 }
                 .padding(.horizontal)
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: 12) {
+                    // Allow the tallest wrapped title to size the carousel, not just the first card.
+                    HStack(alignment: .top, spacing: 12) {
                         ForEach(recent) { item in
                             switch item {
                             case .offline(let work, let episode): resumeButton(work: work, episode: episode)
@@ -150,7 +148,7 @@ struct LibraryScreenView: View {
                     }
                     .scrollTargetLayout()
                 }
-                .contentMargins(.horizontal, 16, for: .scrollContent)
+                .safeAreaPadding(.horizontal, 16)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollIndicators(.hidden)
             }
@@ -176,15 +174,19 @@ struct LibraryScreenView: View {
                 if model.resumingStream == entry.id { ProgressView() }
                 else { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(Color.accentColor) }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(entry.title).font(.headline).lineLimit(1)
+                    Text(entry.title).font(.headline)
                     Text("\(entry.episodeTitle) · \(entry.completed ? "已看完" : timestamp(entry.position))")
-                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     ProgressView(value: entry.duration > 0 ? min(1, entry.position / entry.duration) : 0)
                         .accessibilityLabel("本集观看进度")
                 }
             }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(12)
-            .frame(width: recentCardWidth, alignment: .leading)
+            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
+                min(300, max(0, width - 16))
+            }
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .contentShape(Rectangle())
         }
@@ -213,14 +215,18 @@ struct LibraryScreenView: View {
                         .font(.largeTitle).foregroundStyle(Color.accentColor)
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(work.title).font(.headline).lineLimit(1)
+                    Text(work.title).font(.headline)
                     Text(episode.progress?.isCompleted == true ? "重看 · \(episode.playerTitle)" : "\(episode.playerTitle) · \(timestamp(episode.progress?.positionSeconds ?? 0))")
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.subheadline).foregroundStyle(.secondary)
                     ProgressView(value: episode.watchedFraction).accessibilityLabel("本集观看进度")
                 }
             }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(12)
-            .frame(width: recentCardWidth, alignment: .leading)
+            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
+                min(300, max(0, width - 16))
+            }
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .contentShape(Rectangle())
         }
@@ -229,36 +235,33 @@ struct LibraryScreenView: View {
     }
 
     private var controls: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 12) {
-                Menu {
-                    Picker("筛选", selection: $model.filter) {
-                        Text("全部").tag(LibraryFilter.all)
-                        Text("可离线观看").tag(LibraryFilter.offline)
-                        Text("下载中").tag(LibraryFilter.downloading)
-                        Text("未看完").tag(LibraryFilter.unfinished)
-                        Text("已看完").tag(LibraryFilter.completed)
-                        Text("缺失需修复").tag(LibraryFilter.missing)
-                    }
-                } label: {
-                    Label(filterTitle, systemImage: "line.3.horizontal.decrease.circle")
+        FlowLayout(spacing: 8) {
+            Menu {
+                Picker("筛选", selection: $model.filter) {
+                    Text("全部").tag(LibraryFilter.all)
+                    Text("可离线观看").tag(LibraryFilter.offline)
+                    Text("下载中").tag(LibraryFilter.downloading)
+                    Text("未看完").tag(LibraryFilter.unfinished)
+                    Text("已看完").tag(LibraryFilter.completed)
+                    Text("缺失需修复").tag(LibraryFilter.missing)
                 }
-                Menu {
-                    Picker("排序", selection: $model.sort) {
-                        Text("最近观看").tag(LibrarySort.recentlyWatched)
-                        Text("最近下载").tag(LibrarySort.recentlyDownloaded)
-                        Text("名称").tag(LibrarySort.name)
-                        Text("存储占用").tag(LibrarySort.storage)
-                        Text("未看完优先").tag(LibrarySort.unfinishedFirst)
-                    }
-                } label: {
-                    Label(sortTitle, systemImage: "arrow.up.arrow.down")
-                }
+            } label: {
+                Label(filterTitle, systemImage: "line.3.horizontal.decrease.circle")
             }
-            .font(.subheadline.weight(.medium))
-            .buttonStyle(.bordered)
+            Menu {
+                Picker("排序", selection: $model.sort) {
+                    Text("最近观看").tag(LibrarySort.recentlyWatched)
+                    Text("最近下载").tag(LibrarySort.recentlyDownloaded)
+                    Text("名称").tag(LibrarySort.name)
+                    Text("存储占用").tag(LibrarySort.storage)
+                    Text("未看完优先").tag(LibrarySort.unfinishedFirst)
+                }
+            } label: {
+                Label(sortTitle, systemImage: "arrow.up.arrow.down")
+            }
         }
-        .scrollIndicators(.hidden)
+        .font(.subheadline.weight(.medium))
+        .buttonStyle(.bordered)
     }
 
     private var filterTitle: String {
@@ -300,16 +303,13 @@ struct LibraryScreenView: View {
                     }
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 190), spacing: 12)], spacing: 18) {
+                PosterGrid {
                     ForEach(items) { work in
-                        Button {
+                        AnimePosterCardView(work: work, covers: model.covers, sizeBytes: model.size(of: work),
+                                            status: model.watchStatus[work.id],
+                                            isSelected: router.path(for: .library).last == .work(work.id)) {
                             router.openDetail(.work(work.id))
-                        } label: {
-                            AnimePosterCardView(work: work, covers: model.covers, sizeBytes: model.size(of: work),
-                                                status: model.watchStatus[work.id],
-                                                isSelected: router.path(for: .library).last == .work(work.id))
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }

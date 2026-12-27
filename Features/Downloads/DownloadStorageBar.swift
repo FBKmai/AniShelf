@@ -21,13 +21,11 @@ struct DownloadStorageBar: View {
                         HStack {
                             Label("存储空间", systemImage: "internaldrive")
                                 .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 4)
-                            Text(expanded ? "收起" : "按作品查看")
+                            Text(expanded ? "收起" : "明细")
                                 .font(.caption)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                                .fixedSize(horizontal: false, vertical: true)
                             Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
                         }
                         ViewThatFits(in: .horizontal) {
@@ -38,7 +36,7 @@ struct DownloadStorageBar: View {
                                 Divider()
                                 metric("设备可用", summary.availableDiskBytes)
                             }
-                            .fixedSize(horizontal: false, vertical: true)
+                            .fixedSize(horizontal: true, vertical: true)
                             VStack(spacing: 6) {
                                 LabeledContent("离线文件", value: downloadSize(summary.totalOfflineBytes))
                                 LabeledContent("封面缓存", value: downloadSize(summary.coverCacheBytes))
@@ -50,9 +48,10 @@ struct DownloadStorageBar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                // Match the coordinator's 2 GiB reservation, even on decimal-display devices.
-                if summary.availableDiskBytes < 2 * 1024 * 1024 * 1024 {
-                    Label("可用空间不足 2 GB，请先释放空间。", systemImage: "exclamationmark.triangle.fill")
+                let minimum = (DownloadConfiguration.saved ?? DownloadConfiguration()).minimumFreeDiskBytes
+                if summary.availableDiskBytes < minimum {
+                    Label("可用空间低于预留的 \(downloadSize(minimum))，请释放空间或调整下载设置。",
+                          systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.red)
                         .padding(10)

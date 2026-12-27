@@ -55,6 +55,7 @@ final class PlaybackSession: PlaybackControlling {
     let preferencesStore: PlaybackPreferencesStore?
     private(set) var displayGeneration = 0
 
+    @ObservationIgnored private var relay: DirectHLSRelay?
     @ObservationIgnored private var offlineWorkTitle: String?
     @ObservationIgnored private var rateBeforeBoost: Float?
     @ObservationIgnored private var backgroundItem: UUID?
@@ -264,6 +265,7 @@ final class PlaybackSession: PlaybackControlling {
             let local = try asset ?? (ticket == nil ? selection.preferredAsset() : nil)
             let source: SourceID
             let media: AVURLAsset
+            var newRelay: DirectHLSRelay?
             if let local {
                 source = .offline(local.id)
                 media = try await PlaybackSource.offline(local, root: assetRoot)
@@ -294,7 +296,15 @@ final class PlaybackSession: PlaybackControlling {
                     throw AppError.unsupportedMedia(reason: "No stream provider")
                 }
                 source = .online(stream.id)
-                media = try await PlaybackSource.online(stream, cookieBridge: cookieBridge)
+                if stream.requestPolicy.prefersDirect, stream.kind == .hls {
+                    if let expiry = stream.expiresAt, expiry <= Date() { throw AppError.mediaURLExpired }
+                    let scoped = try DirectHLSRelay(ticket: stream)
+                    let localURL = try await scoped.start()
+                    newRelay = scoped
+                    media = AVURLAsset(url: localURL, options: [AVURLAssetHTTPCookiesKey: [HTTPCookie]()])
+                } else {
+                    media = try await PlaybackSource.online(stream, cookieBridge: cookieBridge)
+                }
             }
             guard requestID == request, !Task.isCancelled else { throw AppError.cancelled }
             errorMessage = nil
@@ -305,6 +315,9 @@ final class PlaybackSession: PlaybackControlling {
             }
             flushProgress()
             clearItem()
+            relay = newRelay
+            // A remote AirPlay device cannot fetch a URL on the phone's loopback.
+            player.allowsExternalPlayback = newRelay == nil
             queue = selection
             offlineWorkTitle = resolvedWorkTitle
             sourceID = source
@@ -566,6 +579,10 @@ final class PlaybackSession: PlaybackControlling {
         sourceID = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+        if let relay {
+            self.relay = nil
+            Task { await relay.stop() }
+        }
         isPlaying = false
         isBuffering = false
         isOfflineAsset = false

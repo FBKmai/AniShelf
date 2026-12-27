@@ -42,7 +42,7 @@ final class DualSourceSearchIntegrationTests: XCTestCase {
         XCTAssertEqual(page.url.path, "/share/abc")
         XCTAssertEqual(candidate.url.path, "/abc/index.m3u8")
         XCTAssertEqual(candidate.kind, .hls)
-        XCTAssertEqual(candidate.offlineCapability, .requiresVerification)
+        XCTAssertEqual(candidate.offlineCapability, .nativeHLS)
     }
 
     func testOneHTTPFailureStillPublishesTheOtherSourceAndCompletes() async throws {

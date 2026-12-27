@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import XCTest
 @testable import AniShelf
 
@@ -26,10 +27,10 @@ private actor Repository: LibraryRepositoryProtocol {
     var commits: [UUID] = []
     var rejectCommits = false
 
-    func seed(_ request: DownloadRequest, state: DownloadState) {
+    func seed(_ request: DownloadRequest, state: DownloadState, kind: OfflineAssetType = .directMP4) {
         var job = DownloadJob(request: request).snapshot
         job.state = state
-        job.assetType = .directMP4
+        job.assetType = kind
         save(job: job, request: request, handle: nil)
     }
     func failCommits() { rejectCommits = true }
@@ -52,7 +53,7 @@ private actor Repository: LibraryRepositoryProtocol {
     func save(progress: PlaybackProgressDTO) {}
 }
 
-private actor Engine: TransferEngine {
+private actor Engine: CheckpointTransferEngine, BackgroundTransferEngine {
     nonisolated let kind: OfflineAssetType
     private let channel = AsyncStream<TransferEvent>.makeStream()
     private var restored: [UUID: TransferHandle] = [:]
@@ -69,6 +70,10 @@ private actor Engine: TransferEngine {
         self.kind = kind
         self.failures = failures
     }
+    func handleBackgroundSessionEvents(identifier: String,
+                                       completionHandler: @escaping @MainActor @Sendable () -> Void) async {
+        await completionHandler()
+    }
     func events() -> AsyncStream<TransferEvent> { channel.stream }
     func start(request: DownloadRequest, ticket: MediaTicket) -> TransferHandle {
         let id = request.jobID
@@ -84,7 +89,13 @@ private actor Engine: TransferEngine {
         return TransferHandle(id: id, engineKind: kind, systemTaskIdentifier: starts.count, createdAt: Date())
     }
     func pause(_ handle: TransferHandle) { active[handle.id] = nil }
-    func resume(_ handle: TransferHandle) { resumed.append(handle.id) }
+    private var stale = false
+    func discardCheckpoint() { stale = true }
+    func currentHandle(for id: UUID) -> TransferHandle? { restored[id] }
+    func resume(_ handle: TransferHandle) throws {
+        resumed.append(handle.id)
+        if stale { throw AppError.downloadFailed(reason: "任务不可恢复") }
+    }
     func cancel(_ handle: TransferHandle) {
         active[handle.id] = nil
         cancelled.append(handle.id)
@@ -151,7 +162,8 @@ private struct Fixture: Sendable {
     let coordinator: DownloadCoordinator
 
     init(resolver: Resolver = Resolver(), file: Engine = Engine(), bytes: Int64 = .max,
-         network: NetworkMonitor.Status = .wifi, sessions: Sessions? = nil) {
+         network: NetworkMonitor.Status = .wifi, sessions: Sessions? = nil,
+         inactivityTimeout: Duration = .seconds(180)) {
         self.resolver = resolver
         self.file = file
         let stream = paths.stream
@@ -159,7 +171,8 @@ private struct Fixture: Sendable {
                                           sessions: sessions, scopeForSource: { source in
             guard sessions != nil else { return nil }
             return SessionScope(sourceID: source, origin: "https://example.org", accountID: "test")
-        }, network: { stream }, availableBytes: { bytes }, sleep: { [clock] in await clock.record($0) })
+        }, network: { stream }, availableBytes: { bytes }, inactivityTimeout: inactivityTimeout,
+           sleep: { [clock] in await clock.record($0) })
         paths.continuation.yield(network)
     }
 
@@ -193,7 +206,154 @@ private func first<T: Sendable>(in stream: AsyncStream<T>, matching predicate: @
     }
 }
 
+private struct LziDownloadClient: SiteHTTPClientProtocol {
+    func send(_ request: URLRequest, policy: RequestPolicy) async throws -> HTTPResponseDTO {
+        guard let url = request.url else { throw AppError.networkUnavailable }
+        let data: Data
+        switch url.pathExtension {
+        case "m3u8": data = Data("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n1.ts\n#EXT-X-ENDLIST".utf8)
+        case "ts": data = Data(repeating: 0x47, count: 32)
+        default:
+            data = Data(#"""
+            {"code":1,"list":[{"vod_id":"42","vod_name":"示例","vod_play_from":"lzm3u8",
+              "vod_play_url":"01$https://v.lzcdn31.com/1/index.m3u8#02$https://v.lzcdn31.com/2/index.m3u8"}]}
+            """#.utf8)
+        }
+        return HTTPResponseDTO(statusCode: 200, url: url, headers: [:], data: data)
+    }
+}
+
 final class DownloadCoordinatorTests: XCTestCase {
+    @MainActor
+    func testLegacyLziWaitsReloadExactEpisodesFromSwiftDataAndPassHLSProbe() async throws {
+        let client = LziDownloadClient()
+        let source = LziSource(client: client)
+        let registry = SourceRegistry()
+        await registry.register(source)
+        let detail = try await source.detail(reference: .init(sourceID: "lzizy", sourceAnimeID: "42", detailURL: nil))
+        let route = try XCTUnwrap(detail.routes.first)
+        XCTAssertEqual(route.episodes.count, 2)
+        let container = try DatabaseContainer.makeContainer(isStoredInMemoryOnly: true)
+        let store = DownloadJobStore(modelContainer: container)
+        let engine = Engine(.nativeHLS)
+        let standard = Engine(.nativeHLS)
+        let router = RoutedHLSDownloads(standard: standard, direct: engine)
+        var items: [DownloadRequest] = []
+        for (index, episode) in route.episodes.enumerated() {
+            let item = DownloadRequest(jobID: UUID(), canonicalAnimeID: "work", animeTitle: detail.title,
+                                       coverURL: nil, sourceID: episode.sourceID, sourceName: "量子资源",
+                                       routeID: route.id, routeName: route.name, episodeRef: episode,
+                                       createdAt: Date(timeIntervalSince1970: Double(100 + index)))
+            var row = DownloadJob(request: item).snapshot
+            row.state = index == 0 ? .waitingForVerification : .waitingForLogin
+            try await store.save(job: row, request: item, handle: nil)
+            let stored = try await store.request(jobID: item.jobID)
+            XCTAssertEqual(stored?.episodeRef.rawURL, "")
+            items.append(item)
+        }
+        let queue = DownloadCoordinator(resolver: MediaResolver(registry: registry, validator: MediaValidator(client: client)),
+            repository: SwiftDataLibraryRepository(modelContainer: container), engines: [router], registry: registry,
+            network: { AsyncStream { $0.yield(.wifi); $0.finish() } }, availableBytes: { .max })
+        try await queue.restore()
+        for item in items {
+            _ = try await first(in: queue.snapshots()) { $0.contains { $0.id == item.jobID && $0.state == .downloading } }
+            let handle = try await DownloadJobStore(modelContainer: container).handle(jobID: item.jobID)
+            XCTAssertEqual(handle?.engineKind, .nativeHLS)
+            await engine.complete(item)
+            _ = try await first(in: queue.snapshots()) { $0.contains { $0.id == item.jobID && $0.state == .completed } }
+        }
+        let saved = try await DownloadJobStore(modelContainer: container).jobs()
+        XCTAssertEqual(saved.map(\.state), [.completed, .completed])
+        let starts = await engine.starts
+        XCTAssertEqual(starts, items.map(\.jobID))
+        let standardStarts = await standard.starts
+        XCTAssertTrue(standardStarts.isEmpty)
+    }
+
+    func testRestoredWaitDoesNotBypassNewChallengeOrResumeUnrelatedAccounts() async throws {
+        let fixture = Fixture(resolver: Resolver([.verificationRequired(sourceID: "lzizy", url: nil)]))
+        let old = request(1, source: "lzizy"), other = request(2), paused = request(3, source: "lzizy")
+        await fixture.repository.seed(old, state: .waitingForLogin)
+        await fixture.file.seed(old, checkpoint: true)
+        await fixture.repository.seed(other, state: .waitingForVerification)
+        await fixture.repository.seed(paused, state: .paused)
+        try await fixture.coordinator.restore()
+        _ = try await fixture.wait(for: old.jobID, .waitingForVerification)
+        try await fixture.coordinator.restore()
+        let rows = await fixture.repository.jobs()
+        XCTAssertEqual(rows.first { $0.id == other.jobID }?.state, .waitingForVerification)
+        XCTAssertEqual(rows.first { $0.id == paused.jobID }?.state, .paused)
+        let calls = await fixture.resolver.calls
+        XCTAssertEqual(calls, [old.episodeRef])
+        let cancelled = await fixture.file.cancelled
+        XCTAssertEqual(cancelled, [old.jobID])
+    }
+
+    func testPolicyChangeUnblocksQueueWithoutPathChangeAndAppliesConcurrency() async throws {
+        let fixture = Fixture(network: .cellular)
+        try await fixture.coordinator.enqueue([request(1), request(2), request(3, source: "B")])
+        _ = try await fixture.matching { $0.first?.errorMessage?.contains("Wi-Fi") == true }
+        await fixture.coordinator.updateConfiguration(.init(maxConcurrentJobs: 3, maxConcurrentPerSource: 2, wifiOnly: false))
+        _ = try await fixture.matching { $0.filter { $0.state == .downloading }.count == 3 }
+        let persisted = await fixture.repository.jobs()
+        XCTAssertTrue(persisted.allSatisfy { $0.errorMessage == nil })
+    }
+
+    func testMissingSuspendedHLSHandleReResolvesAndStartsOnlyOnce() async throws {
+        let fixture = Fixture()
+        let item = request(1, source: "HLS")
+        await fixture.repository.seed(item, state: .paused, kind: .nativeHLS)
+        await fixture.hls.seed(item, checkpoint: true)
+        await fixture.hls.discardCheckpoint()
+        try await fixture.coordinator.resume(jobID: item.jobID)
+        _ = try await fixture.wait(for: item.jobID, .downloading)
+        let resumed = await fixture.hls.resumed
+        let starts = await fixture.hls.starts
+        XCTAssertEqual(resumed, [item.jobID])
+        XCTAssertEqual(starts, [item.jobID])
+    }
+
+    func testNetworkRetryUsesFileCheckpointRatherThanDeletingIt() async throws {
+        let fixture = Fixture()
+        let item = request(1)
+        try await fixture.coordinator.enqueue(item)
+        _ = try await fixture.wait(for: item.jobID, .downloading)
+        await fixture.file.seed(item, checkpoint: true)
+        await fixture.file.emit(.failed(jobID: item.jobID, error: .networkUnavailable))
+        _ = try await fixture.matching { $0.first?.state == .downloading && $0.first?.retryCount == 1 }
+        let resumed = await fixture.file.resumed
+        let cancelled = await fixture.file.cancelled
+        XCTAssertEqual(resumed, [item.jobID])
+        XCTAssertTrue(cancelled.isEmpty)
+    }
+
+    func testLateHLSVerificationWinsOverReplacementEvenOnWiFi() async throws {
+        let fixture = Fixture()
+        let item = request(1, source: "HLS")
+        await fixture.repository.seed(item, state: .downloading, kind: .nativeHLS)
+        try await fixture.coordinator.restore()
+        await fixture.hls.emit(.stateChanged(jobID: item.jobID, state: .verifying, message: nil))
+        _ = try await fixture.wait(for: item.jobID, .verifying)
+        await fixture.hls.complete(item)
+        _ = try await fixture.wait(for: item.jobID, .completed)
+        let starts = await fixture.hls.starts
+        XCTAssertTrue(starts.isEmpty)
+    }
+
+    func testStalledHLSVerificationReleasesSourceAndHonorsRetryBudget() async throws {
+        let fixture = Fixture(inactivityTimeout: .milliseconds(300))
+        await fixture.coordinator.updateConfiguration(.init(maxAutoRetries: 0))
+        let item = request(1, source: "HLS"), next = request(2, source: "HLS")
+        try await fixture.coordinator.enqueue([item, next])
+        _ = try await fixture.wait(for: item.jobID, .downloading)
+        await fixture.hls.emit(.stateChanged(jobID: item.jobID, state: .verifying, message: nil))
+        let failed = try await fixture.wait(for: item.jobID, .failed)
+        XCTAssertTrue(failed.errorMessage?.contains("校验") == true)
+        _ = try await fixture.wait(for: next.jobID, .downloading)
+        let starts = await fixture.hls.starts
+        XCTAssertEqual(starts, [item.jobID, next.jobID])
+    }
+
     func testTwelveEpisodesRespectBothConcurrencyLimitsAndSkipBlockedHead() async throws {
         let fixture = Fixture()
         let requests = (0..<12).map { request($0, source: ["A", "B", "C"][$0 / 4]) }
@@ -218,6 +378,25 @@ final class DownloadCoordinatorTests: XCTestCase {
         XCTAssertEqual(perSource, 1)
         XCTAssertEqual(Set(commits), Set(requests.map(\.jobID)))
         XCTAssertEqual(commits.count, 12)
+    }
+
+    func testLibraryChangesReleaseCompletedEpisodeWithoutRestartingActiveWork() async throws {
+        let fixture = Fixture()
+        let item = request(1), other = request(2, source: "B")
+        await fixture.repository.seed(item, state: .completed)
+        try await fixture.coordinator.enqueue(other)
+        _ = try await fixture.wait(for: other.jobID, .downloading)
+        await fixture.repository.seed(item, state: .missing)
+        try await fixture.coordinator.restore()
+        _ = try await fixture.wait(for: item.jobID, .missing)
+        await fixture.repository.removeJob(jobID: item.jobID)
+        let rows = try await fixture.matching { $0.count == 1 }
+        XCTAssertEqual(rows.first?.id, other.jobID)
+        let replacement = request(1)
+        try await fixture.coordinator.enqueue(replacement)
+        _ = try await fixture.wait(for: replacement.jobID, .downloading)
+        let starts = await fixture.file.starts
+        XCTAssertEqual(starts, [other.jobID, replacement.jobID])
     }
 
     func testDuplicatesRejectedDuringTransferAfterCommitAndWithinBatch() async throws {
@@ -328,6 +507,20 @@ final class DownloadCoordinatorTests: XCTestCase {
         _ = try await fixture.wait(for: item.jobID, .completed)
         let direct = await fixture.file.starts
         XCTAssertTrue(direct.isEmpty)
+    }
+
+    func testRegressiveHLSSamplesDoNotEraseProgressBeforeVerification() async throws {
+        let fixture = Fixture()
+        let item = request(1, source: "HLS")
+        try await fixture.coordinator.enqueue(item)
+        _ = try await fixture.wait(for: item.jobID, .downloading)
+        await fixture.hls.emit(.progress(jobID: item.jobID, progress: 0.7, downloadedBytes: 900, expectedBytes: nil))
+        await fixture.hls.emit(.progress(jobID: item.jobID, progress: 0, downloadedBytes: 0, expectedBytes: 100))
+        await fixture.hls.emit(.stateChanged(jobID: item.jobID, state: .verifying, message: nil))
+        let row = try await fixture.wait(for: item.jobID, .verifying)
+        XCTAssertEqual(row.progress, 0.7)
+        XCTAssertEqual(row.downloadedBytes, 900)
+        XCTAssertNil(row.expectedBytes)
     }
 
     func testHLSFullTimelineWithUnknownBytesRequiresValidationBeforeReportingPackageSize() async throws {

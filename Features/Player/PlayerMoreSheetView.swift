@@ -8,6 +8,9 @@ struct PlayerMoreSheetView: View {
     var showHeader: Bool = true
     let onClose: @MainActor () -> Void
 
+    @ScaledMetric(relativeTo: .subheadline) private var rateCellWidth: CGFloat = 76
+    @ScaledMetric(relativeTo: .caption) private var optionCellWidth: CGFloat = 96
+
     private static let sleepPresets: [(label: String, minutes: Int?)] = [
         ("关闭", nil),
         ("播完本集", 0),
@@ -65,7 +68,7 @@ struct PlayerMoreSheetView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.mint)
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: rateCellWidth), spacing: 8)], spacing: 8) {
                 ForEach(PlaybackPreferences.supportedPlaybackRates, id: \.self) { rate in
                     let selected = abs(session.playbackRate - rate) < 0.01
                     Button {
@@ -88,7 +91,7 @@ struct PlayerMoreSheetView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("画面比例")
                 .font(.subheadline.weight(.semibold))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: optionCellWidth), spacing: 8)], spacing: 8) {
                 ForEach(VideoAspectMode.allCases) { mode in
                     let selected = session.aspectMode == mode
                     Button {
@@ -162,7 +165,7 @@ struct PlayerMoreSheetView: View {
                         .foregroundStyle(.mint)
                 }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: optionCellWidth), spacing: 8)], spacing: 8) {
                 ForEach(Self.sleepPresets, id: \.label) { preset in
                     let selected = isSleepPresetSelected(preset.minutes)
                     Button {
@@ -207,36 +210,42 @@ struct PlayerMoreSheetView: View {
             .tint(.mint)
             .disabled(session.preferencesStore == nil)
 
-            HStack(spacing: 10) {
-                if PictureInPictureController.isSupported {
-                    Button {
-                        session.pipController.toggle()
-                        onClose()
-                    } label: {
-                        Label(session.pipController.isActive ? "退出画中画" : "画中画", systemImage: "pip.enter")
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!session.pipController.isPossible && !session.pipController.isActive)
-                    .accessibilityIdentifier("player.pip")
-                }
-
-                HStack(spacing: 6) {
-                    AirPlayRoutePickerView()
-                        .frame(width: 28, height: 28)
-                    Text("投屏 / 音频")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .padding(.horizontal, 10)
-                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { outputControls }
+                VStack(spacing: 10) { outputControls }
             }
         }
+    }
+
+    @ViewBuilder
+    private var outputControls: some View {
+        if PictureInPictureController.isSupported {
+            Button {
+                session.pipController.toggle()
+                onClose()
+            } label: {
+                Label(session.pipController.isActive ? "退出画中画" : "画中画", systemImage: "pip.enter")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+            .disabled(!session.pipController.isPossible && !session.pipController.isActive)
+            .accessibilityIdentifier("player.pip")
+        }
+
+        HStack(spacing: 6) {
+            AirPlayRoutePickerView()
+                .frame(width: 28, height: 28)
+            Text("投屏 / 音频")
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+        }
+        .frame(maxWidth: .infinity, minHeight: 40)
+        .padding(.horizontal, 10)
+        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func isSleepPresetSelected(_ minutes: Int?) -> Bool {

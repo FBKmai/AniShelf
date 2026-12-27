@@ -48,6 +48,8 @@ final class AccountsViewModel {
                 guard try await sessions.catalog.requiresCredentialReset(sourceID: rule.id) == false else { continue }
                 let origin = try rule.accountOrigin()
                 let old = saved.first { $0.sourceID == rule.id && $0.origin == origin }
+                // Only expose legacy Lzi rows for clearing old WebKit data.
+                if rule.id == LziSource.defaultDescriptor.id, old == nil { continue }
                 let placeholder = accounts.first { $0.sourceID == rule.id && $0.origin == origin && !$0.savePasswordEnabled }
                 var row = SiteAccountDTO(id: old?.id ?? placeholder?.id ?? UUID(), sourceID: rule.id,
                     displayName: rule.displayName, origin: origin, username: old?.username ?? "",
@@ -230,7 +232,7 @@ final class AccountsViewModel {
     }
 
     func openWeb(_ row: SiteAccountDTO) async {
-        guard busyID == nil else { return }
+        guard row.sourceID != LziSource.defaultDescriptor.id, busyID == nil else { return }
         do {
             try sessions.beginEditing()
             defer { sessions.endEditing() }

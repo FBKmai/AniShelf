@@ -5,6 +5,7 @@ import SwiftUI
 struct SearchScreenView: View {
     @Bindable var model: SearchViewModel
     @Environment(\.duoLayoutMetrics) private var metrics
+    @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var editing: Bool
 
     init(model: SearchViewModel) {
@@ -12,45 +13,45 @@ struct SearchScreenView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 12) {
-                queryBar
-                if !model.sourceStatuses.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(model.sourceStatuses) { SourceStatusChip(status: $0) }
-                        }
-                    }
-                    .scrollIndicators(.hidden)
-                }
-                Picker("结果视图", selection: $model.viewMode) {
-                    Text("按番剧聚合").tag(SearchViewModel.ViewMode.aggregated)
-                    Text("按源站平铺").tag(SearchViewModel.ViewMode.bySource)
-                }
-                .pickerStyle(.segmented)
-            }
-            .padding()
-            Divider()
-            if model.groups.isEmpty {
-                emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+        GeometryReader { pane in
+            let compact = pane.size.width < 340 || typeSize.isAccessibilitySize
+            let inset: CGFloat = compact ? 12 : 16
+            VStack(spacing: 0) {
+                queryBar(compact: compact).padding(.horizontal, inset).padding(.vertical, 8)
+                Divider()
+                // In a shallow fold or above the keyboard, only the query stays pinned.
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        switch model.viewMode {
-                        case .aggregated:
-                            ForEach(model.groups) { group in
-                                result(group, match: nil)
+                        if !model.sourceStatuses.isEmpty {
+                            FlowLayout(spacing: 6) {
+                                ForEach(model.sourceStatuses) { SourceStatusChip(status: $0) }
                             }
-                        case .bySource:
-                            ForEach(sections) { section in
-                                Text(model.sourceName(section.id)).font(.headline).padding(.top, 6)
-                                ForEach(section.hits) { hit in
-                                    result(hit.group, match: hit.match)
+                        }
+                        Picker("结果视图", selection: $model.viewMode) {
+                            Text(compact ? "按番剧" : "按番剧聚合").tag(SearchViewModel.ViewMode.aggregated)
+                            Text(compact ? "按源站" : "按源站平铺").tag(SearchViewModel.ViewMode.bySource)
+                        }
+                        .pickerStyle(.segmented)
+                        if model.groups.isEmpty {
+                            emptyState.frame(maxWidth: .infinity).padding(.top, 12)
+                        } else {
+                            switch model.viewMode {
+                            case .aggregated:
+                                ForEach(model.groups) { group in
+                                    result(group, match: nil, compact: compact)
+                                }
+                            case .bySource:
+                                ForEach(sections) { section in
+                                    Text(model.sourceName(section.id)).font(.headline).padding(.top, 6)
+                                    ForEach(section.hits) { hit in
+                                        result(hit.group, match: hit.match, compact: compact)
+                                    }
                                 }
                             }
                         }
                     }
-                    .padding()
+                    .padding(.horizontal, inset)
+                    .padding(.vertical, 12)
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
@@ -60,7 +61,7 @@ struct SearchScreenView: View {
         .onChange(of: model.router.searchQuery, initial: true) { _, _ in model.synchronizeQuery() }
     }
 
-    private var queryBar: some View {
+    private func queryBar(compact: Bool) -> some View {
         // Edit the scene's stored text directly; only onChange schedules live searches.
         @Bindable var router = model.router
         let hasText = !router.searchQuery.isEmpty
@@ -68,7 +69,7 @@ struct SearchScreenView: View {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TextField("搜索番名或别名", text: $router.searchQuery)
+                TextField(compact ? "番名或别名" : "搜索番名或别名", text: $router.searchQuery)
                     .focused($editing)
                     .accessibilityIdentifier("search.query")
                     .textInputAutocapitalization(.never)
@@ -106,10 +107,8 @@ struct SearchScreenView: View {
                 Button {
                     if model.isSearching { model.cancel() } else { model.synchronizeQuery(force: true) }
                 } label: {
-                    Group {
-                        if model.isSearching { Text("停止").lineLimit(1) } else { Image(systemName: "arrow.clockwise") }
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
+                    Image(systemName: model.isSearching ? "stop.circle" : "arrow.clockwise")
+                        .frame(minWidth: 44, minHeight: 44)
                 }
                 .accessibilityLabel(model.isSearching ? "停止" : "重新搜索")
             }
@@ -124,31 +123,30 @@ struct SearchScreenView: View {
                 ContentUnavailableView("跨站搜索", systemImage: "text.magnifyingglass",
                                        description: Text("输入番名，比较不同来源的线路和集数。"))
             } else {
-                List {
-                    Section {
-                        ForEach(model.history.searches, id: \.self) { query in
-                            HStack {
-                                Button {
-                                    editing = false
-                                    model.router.searchQuery = query
-                                    model.history.remember(query)
-                                } label: {
-                                    Label(query, systemImage: "clock.arrow.circlepath").lineLimit(1)
-                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                }
-                                Button { model.history.removeSearch(query) } label: {
-                                    Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 44, height: 44)
-                                }.accessibilityLabel("移除搜索记录 \(query)")
-                            }.buttonStyle(.plain)
-                        }
-                    } header: {
-                        HStack {
-                            Text("最近搜索")
-                            Spacer()
-                            Button("清空记录") { model.history.removeSearch() }
-                        }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("最近搜索").font(.headline)
+                        Spacer(minLength: 4)
+                        Button("清空记录") { model.history.removeSearch() }
                     }
-                }.listStyle(.plain).scrollDismissesKeyboard(.interactively)
+                    ForEach(model.history.searches, id: \.self) { query in
+                        HStack {
+                            Button {
+                                editing = false
+                                model.router.searchQuery = query
+                                model.history.remember(query)
+                            } label: {
+                                Label(query, systemImage: "clock.arrow.circlepath")
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            Button { model.history.removeSearch(query) } label: {
+                                Image(systemName: "xmark").foregroundStyle(.secondary).frame(width: 44, height: 44)
+                            }.accessibilityLabel("移除搜索记录 \(query)")
+                        }.buttonStyle(.plain)
+                    }
+                }
             }
         } else if model.wasCancelled {
             ContentUnavailableView("搜索已停止", systemImage: "stop.circle",
@@ -182,39 +180,47 @@ struct SearchScreenView: View {
         return grouped.keys.sorted().map { SourceSection(id: $0, hits: grouped[$0] ?? []) }
     }
 
-    private func result(_ group: AggregatedAnimeGroup, match: SourceSearchItem?) -> some View {
+    private func result(_ group: AggregatedAnimeGroup, match: SourceSearchItem?, compact: Bool) -> some View {
         let ids = Set((match.map { [$0] } ?? group.matches).map(\.reference.sourceID)).sorted()
         let highlighted = model.router.path(for: .search).last == .aggregatedGroup(group.id)
             && (match == nil || match?.id == model.selectedMatch?.id)
-        return Button {
+        let title = match?.title ?? group.primaryTitle
+        let open = {
             editing = false
             model.select(group, match: match)
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                AnimePoster(url: match?.coverURL ?? group.coverURL, width: 66)
+        }
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: compact ? 8 : 12))
+        return layout {
+            AnimePoster(url: match?.coverURL ?? group.coverURL, title: title, open: open)
+                .frame(width: compact ? 52 : 68)
+            Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(match?.title ?? group.primaryTitle).font(.headline).lineLimit(2)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                        if !compact && ShellPanes(metrics).secondary == nil {
+                            Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     if let info = metadata(year: match?.year ?? group.year, season: match?.seasonNumber ?? group.seasonNumber,
                                            remarks: match?.remarks) {
-                        Text(info).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Text(info).font(.caption).foregroundStyle(.secondary)
                     }
-                    FlowLayout(spacing: 6) {
-                        badges(ids)
-                    }
+                    FlowLayout(spacing: 6) { badges(ids) }
                 }
-                Spacer(minLength: 0)
-                if ShellPanes(metrics).secondary == nil {
-                    Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
-                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: compact ? 78 : 102, alignment: .topLeading)
+                .contentShape(Rectangle())
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(highlighted ? Color.accentColor.opacity(0.13) : Color.secondary.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: 16))
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(highlighted ? .isSelected : [])
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(highlighted ? .isSelected : [])
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(highlighted ? Color.accentColor.opacity(0.13) : Color.secondary.opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func metadata(year: Int?, season: Int?, remarks: String?) -> String? {
@@ -225,10 +231,10 @@ struct SearchScreenView: View {
     private func badges(_ ids: [String]) -> some View {
         ForEach(ids, id: \.self) { id in
             Text(model.sourceName(id)).font(.caption.weight(.medium))
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
         }
     }
 }
@@ -251,44 +257,14 @@ private struct SourceStatusChip: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: appearance.icon).foregroundStyle(appearance.color)
-            Text(status.displayName).fontWeight(.semibold)
-            Text(appearance.text)
-        }
-        .font(.caption).fixedSize()
-        .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(appearance.color.opacity(0.11), in: Capsule())
-        .accessibilityElement(children: .combine)
-    }
-}
-
-extension EnvironmentValues {
-    @Entry var posterCache: CoverCache? = nil
-}
-
-struct AnimePoster: View {
-    let url: URL?
-    let width: CGFloat
-    @Environment(\.posterCache) private var cache
-    @State private var poster: CGImage?
-
-    var body: some View {
-        ZStack {
-            if let poster {
-                Image(decorative: poster, scale: 1).resizable().scaledToFill()
-            } else {
-                Image(systemName: "film.stack").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(status.displayName).fontWeight(.semibold)
+                Text(appearance.text).foregroundStyle(.secondary)
             }
         }
-        .frame(width: width, height: width * 1.4)
-        .background(.quaternary)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .accessibilityHidden(true)
-        .task(id: url) {
-            poster = nil
-            guard let url, let cache else { return }
-            let image = try? await cache.image(remoteURL: url)
-            guard !Task.isCancelled else { return }
-            poster = image
-        }
+        .font(.caption).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(appearance.color.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
     }
 }

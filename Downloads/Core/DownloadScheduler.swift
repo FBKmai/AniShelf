@@ -1,7 +1,10 @@
 import Foundation
 
 struct DownloadScheduler: Sendable {
-    let configuration: DownloadConfiguration
+    var configuration: DownloadConfiguration
+
+    var globalLimit: Int { max(1, min(6, configuration.maxConcurrentJobs)) }
+    var sourceLimit: Int { max(1, min(globalLimit, configuration.maxConcurrentPerSource)) }
 
     // SourceEpisodeReference.id is the four-component identity, not the expiring URL.
     static func validate(_ requests: [DownloadRequest], against jobs: [DownloadJob]) throws {
@@ -30,9 +33,9 @@ struct DownloadScheduler: Sendable {
         var counts = Dictionary(grouping: active, by: \.sourceID).mapValues(\.count)
         var selected: [UUID] = []
         for job in queue where job.state == .queued {
-            if active.count + selected.count >= min(2, configuration.maxConcurrentJobs) { break }
+            if active.count + selected.count >= globalLimit { break }
             guard !reserved.contains(job.id), !delayed.contains(job.id), !blocked.contains(job.sourceID),
-                  counts[job.sourceID, default: 0] < min(1, configuration.maxConcurrentPerSource) else { continue }
+                  counts[job.sourceID, default: 0] < sourceLimit else { continue }
             selected.append(job.id)
             counts[job.sourceID, default: 0] += 1
         }

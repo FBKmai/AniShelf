@@ -7,7 +7,8 @@ struct GiriSource: SourceProvider {
             id: "girigirilove", displayName: "giriGiriLove", baseURL: site,
             imageBaseURL: URL(string: "https://jpg.girigirilove.com")!,
             apiBaseURL: URL(string: "https://m3u8.girigirilove.com")!,
-            allowedHosts: ["ani.girigirilove.com", "m3u8.girigirilove.com", "jpg.girigirilove.com", "akua.girigirilove.com"],
+            allowedHosts: ["ani.girigirilove.com", "m3u8.girigirilove.com", "jpg.girigirilove.com",
+                           "akua.girigirilove.com", "ana.girigirilove.com"],
             capabilities: [.search, .detail, .directMedia, .onlinePlay, .offlineHLS, .offlineMP4, .accountLogin],
             isEnabled: true, priority: 10, isBuiltIn: true, ruleVersion: "1", supportsConfigurableDomain: true
         )
@@ -68,10 +69,12 @@ struct GiriSource: SourceProvider {
             throw AppError.unsupportedMedia(reason: "此线路不是媒体直链")
         }
 
-        // Only the built-in CDN domain may rotate subdomains. Custom hosts must be listed exactly.
+        // Match SourceRegistry: a re-pointed rule must not inherit native CDN rotation.
+        let canRotateCDN = descriptor.isBuiltIn && HostValidator.sameOrigin(descriptor.baseURL, Self.defaultDescriptor.baseURL)
         guard let url = URL(string: episode.rawURL, encodingInvalidCharacters: false),
               let host = url.host?.lowercased(),
-              host.hasSuffix(".girigirilove.com") || descriptor.allowedHosts.contains(where: { $0.lowercased() == host }) else {
+              descriptor.allowedHosts.contains(where: { $0.lowercased() == host }) ||
+                (canRotateCDN && host.hasSuffix(".girigirilove.com")) else {
             throw AppError.ruleRejected(reason: "媒体主机不受信任")
         }
         try HostValidator(allowedHosts: [host]).validate(url)

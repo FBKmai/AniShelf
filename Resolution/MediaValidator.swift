@@ -74,7 +74,8 @@ struct MediaValidator: Sendable {
 
     private func probe(_ url: URL, ticket: MediaTicket, range: Bool = false) async throws -> HTTPResponseDTO {
         try Task.checkCancellation()
-        let policy = ticket.requestPolicy
+        var policy = ticket.requestPolicy
+        if !range { policy.maximumResponseBytes = 2_097_152 }
         let hosts = HostValidator(allowedHosts: policy.allowedHosts)
         try hosts.validate(url)
         var request = URLRequest(url: url, timeoutInterval: policy.timeoutSeconds)
@@ -84,6 +85,7 @@ struct MediaValidator: Sendable {
         try Task.checkCancellation()
         try hosts.validate(response.url)
         let sourceID = ticket.episodeRef.sourceID
+        if sourceID == LziSource.defaultDescriptor.id { try LziSource.checkAvailability(response) }
         if response.statusCode == 401 { throw AppError.sessionExpired(sourceID: sourceID) }
         if response.requiresMediaVerification {
             throw AppError.verificationRequired(sourceID: sourceID, url: response.url)

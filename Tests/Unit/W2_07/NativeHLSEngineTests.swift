@@ -170,6 +170,7 @@ final class NativeHLSEngineTests: XCTestCase {
         }
         XCTAssertEqual(classify(URLError(.timedOut) as NSError), .sourceTimeout(sourceID: "girigirilove"))
         XCTAssertEqual(classify(URLError(.networkConnectionLost) as NSError), .networkUnavailable)
+        XCTAssertEqual(classify(URLError(.backgroundSessionWasDisconnected) as NSError), .networkUnavailable)
         let failure = classify(NSError(domain: "CoreMediaErrorDomain", code: -1001,
                                        userInfo: [NSLocalizedDescriptionKey: "https://example.org/private-playlist.m3u8"]))
         XCTAssertEqual(failure, .hlsTransferFailed(code: -11800, underlyingCode: -1001))

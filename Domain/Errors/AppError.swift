@@ -29,6 +29,10 @@ enum AppError: Error, Sendable, Equatable, LocalizedError {
         switch self {
         case .networkUnavailable: "网络不可用，请检查连接。"
         case .sourceTimeout(let id): "来源 \(id) 响应超时。"
+        case .sourceUnavailable(sourceID: "lzizy", reason: "notFound"):
+            "量子资源的地址已失效。请刷新详情或切换来源。"
+        case .permissionDenied(sourceID: "lzizy"):
+            "量子资源拒绝了当前连接，无需登录。请检查 VPN 分流，尝试国内直连或切换来源。"
         case .sourceUnavailable(let id, _): "来源 \(id) 暂不可用。"
         case .invalidSourceResponse(let id, _): "无法识别来源 \(id) 的响应。"
         case .ruleOutdated(let id): "请更新来源 \(id) 的规则。"

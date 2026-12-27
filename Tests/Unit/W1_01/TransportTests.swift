@@ -92,6 +92,20 @@ final class TransportTests: XCTestCase {
                       cookieScope: scope, timeoutSeconds: 12)
     }
 
+    func testBoundedReadAndSizeRejectionUsingTaskDelegate() async throws {
+        let client = makeClient([.http(200), .http(200)])
+        var small = policy()
+        small.prefersDirect = true
+        small.maximumResponseBytes = 7
+        let result = try await client.send(URLRequest(url: url), policy: small)
+        XCTAssertEqual(result.data, Data("fixture".utf8))
+        small.maximumResponseBytes = 4
+        do {
+            _ = try await client.send(URLRequest(url: url), policy: small)
+            XCTFail("Oversized response accepted")
+        } catch AppError.sourceUnavailable { }
+    }
+
     func testExactAllowlistAndHTTPSAuthority() throws {
         let validator = HostValidator(allowedHosts: ["API.EXAMPLE.ORG.", "8.8.8.8", "2606:4700:4700::1111"])
         for good in [url.absoluteString, "https://8.8.8.8", "https://[2606:4700:4700::1111]"] {

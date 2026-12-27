@@ -12,6 +12,7 @@ struct DownloadFailureRecord: Codable, Sendable {
 
     private enum Issue: String, Codable {
         case network, timeout, storage, persistence, unsupported, system, other
+        case lziDenied, lziMissing
         case noLocation, invalidLocation, unreadable, empty, incomplete, invalidMedia, invalidAsset
     }
 
@@ -23,6 +24,11 @@ struct DownloadFailureRecord: Codable, Sendable {
 
     func liveMessage(for error: AppError) -> String {
         // Keep safe context (such as available storage) in the live UI only.
+        if case let .insufficientStorage(required?, available) = error {
+            let quota = ByteCountFormatter.string(fromByteCount: required, countStyle: .binary)
+            let free = ByteCountFormatter.string(fromByteCount: available, countStyle: .binary)
+            return "可用空间 \(free)，低于预留的 \(quota)。请释放空间或调整下载设置后重试。"
+        }
         if issue == .other || issue == .storage || issue == .timeout {
             return "\(stage.rawValue)失败：\(error.errorDescription ?? "操作未完成。")"
         }
@@ -33,6 +39,8 @@ struct DownloadFailureRecord: Codable, Sendable {
         self.stage = stage
         self.updatedAt = updatedAt
         switch error {
+        case .permissionDenied(sourceID: "lzizy"): issue = .lziDenied
+        case .sourceUnavailable(sourceID: "lzizy", reason: "notFound"): issue = .lziMissing
         case .networkUnavailable: issue = .network
         case .sourceTimeout: issue = .timeout
         case .insufficientStorage: issue = .storage
@@ -56,6 +64,8 @@ struct DownloadFailureRecord: Codable, Sendable {
 
     var message: String {
         let detail: String = switch issue {
+        case .lziDenied: AppError.permissionDenied(sourceID: "lzizy").errorDescription ?? "来源拒绝访问。"
+        case .lziMissing: AppError.sourceUnavailable(sourceID: "lzizy", reason: "notFound").errorDescription ?? "地址已失效。"
         case .network: "网络连接中断。"
         case .timeout: "请求超时。"
         case .storage: "可用空间不足。"

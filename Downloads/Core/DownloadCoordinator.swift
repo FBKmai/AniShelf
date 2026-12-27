@@ -3,7 +3,9 @@ import Foundation
 actor DownloadCoordinator: DownloadCoordinating {
     private let repository: any LibraryRepositoryProtocol
     private let engines: [OfflineAssetType: any TransferEngine]
-    private let scheduler: DownloadScheduler
+    private var scheduler: DownloadScheduler
+    private let initialPreferences = DownloadConfiguration.saved
+    private let inactivityTimeout: Duration
     private let failureStore: DownloadFailureRecord.Store?
     private let resolver: any MediaResolving
     private let sessions: (any SessionProviding)?
@@ -17,7 +19,11 @@ actor DownloadCoordinator: DownloadCoordinating {
     private var awaitingDelivery: [UUID: OfflineAssetType] = [:]
     private var backgroundWakes = 0
     private var ready = false
-    private var connected = false
+    private var networkStatus: NetworkMonitor.Status?
+    private var connected: Bool {
+        networkStatus?.allowsDownloads(wifiOnly: scheduler.configuration.wifiOnly) == true
+    }
+    private var watchdogs: [UUID: Task<Void, Never>] = [:]
     private var observers: [Task<Void, Never>] = []
     private var workers: [UUID: Task<Void, Never>] = [:]
     private var delays: [UUID: Task<Void, Never>] = [:]
@@ -35,6 +41,7 @@ actor DownloadCoordinator: DownloadCoordinating {
              [monitor = NetworkMonitor()] in await monitor.updates()
          },
          availableBytes: @escaping @Sendable () throws -> Int64 = DownloadConfiguration.availableBytes,
+         inactivityTimeout: Duration = .seconds(180),
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.resolver = resolver
         self.repository = repository
@@ -46,12 +53,14 @@ actor DownloadCoordinator: DownloadCoordinating {
         self.failureStore = failureStore
         self.network = network
         self.availableBytes = availableBytes
+        self.inactivityTimeout = inactivityTimeout
         self.sleep = sleep
     }
 
     deinit {
         for observer in observers { observer.cancel() }
         for worker in workers.values { worker.cancel() }
+        for watchdog in watchdogs.values { watchdog.cancel() }
         for delay in delays.values { delay.cancel() }
         for listener in snapshotsByID.values { listener.finish() }
         for listener in eventsByID.values { listener.finish() }
@@ -74,11 +83,18 @@ actor DownloadCoordinator: DownloadCoordinating {
     }
 
     func snapshots() async -> AsyncStream<[DownloadJobSnapshot]> {
+        // The detail screen also subscribes directly. A library deletion must
+        // not leave a phantom .completed row disabling its download button.
+        if ready && hasLibraryRows {
+            await acquire()
+            try? await refreshLibraryRows()
+            release()
+        }
         let key = UUID()
         let (stream, listener) = AsyncStream<[DownloadJobSnapshot]>.makeStream()
         snapshotsByID[key] = listener
         listener.onTermination = { [weak self] _ in Task { await self?.unsubscribe(key) } }
-        listener.yield(queue.map(\.snapshot))
+        listener.yield(displaySnapshots())
         return stream
     }
 
@@ -95,10 +111,62 @@ actor DownloadCoordinator: DownloadCoordinating {
         eventsByID[key] = nil
     }
 
+    // Waiting reasons are transient display data, not durable failure records.
+    private func displaySnapshots() -> [DownloadJobSnapshot] {
+        let blocked = Set(queue.filter { $0.snapshot.state == .waitingForVerification }.map(\.request.sourceID))
+        return queue.map { job in
+            var row = job.snapshot
+            guard row.state == .queued else { return row }
+            if blocked.contains(row.sourceID) {
+                row.errorMessage = "同站任务需要验证。请先到“异常与需验证”完成验证并继续。"
+            } else if !connected {
+                switch networkStatus {
+                case nil: row.errorMessage = "正在检查网络连接。"
+                case .offline: row.errorMessage = "网络不可用，恢复连接后将自动开始。"
+                default: row.errorMessage = DownloadConfiguration.waitingForWiFi
+                }
+            } else if awaitingDelivery[row.id] != nil {
+                row.errorMessage = "正在核对后台任务，未收到结果将自动重新解析。"
+            } else if row.retryCount > 0, let reason = row.errorMessage {
+                row.errorMessage = "\(reason) 将自动重试（第 \(row.retryCount) 次）。"
+            } else {
+                row.errorMessage = "等待下载名额，空出后自动开始。"
+            }
+            return row
+        }
+    }
+
     private func publish(_ event: TransferEvent? = nil) {
-        let snapshots = queue.map(\.snapshot)
+        let snapshots = displaySnapshots()
         for listener in snapshotsByID.values { listener.yield(snapshots) }
         if let event { for listener in eventsByID.values { listener.yield(event) } }
+    }
+
+    private var hasLibraryRows: Bool {
+        queue.contains { $0.snapshot.state == .completed || $0.snapshot.state == .missing }
+    }
+
+    // Library maintenance can mark an asset missing, restore it or remove its
+    // job in the same process. Never reload active workers or stale progress.
+    private func refreshLibraryRows() async throws {
+        guard hasLibraryRows else { return }
+        let saved = try await repository.jobs()
+        let records = Dictionary(uniqueKeysWithValues: saved.map { ($0.id, $0) })
+        var changed = false
+        for i in queue.indices.reversed() {
+            let row = queue[i].snapshot
+            guard row.state == .completed || row.state == .missing else { continue }
+            guard let record = records[row.id] else {
+                queue.remove(at: i)
+                changed = true
+                continue
+            }
+            if record.state != row.state, record.state == .completed || record.state == .missing {
+                queue[i].snapshot = record
+                changed = true
+            }
+        }
+        if changed { publish() }
     }
 
     func restore() async throws { try await reconcileOnLaunch() }
@@ -106,7 +174,8 @@ actor DownloadCoordinator: DownloadCoordinating {
     func reconcileOnLaunch() async throws {
         await acquire()
         defer { release() }
-        try await startIfNeeded()
+        if ready { try await refreshLibraryRows() }
+        else { try await startIfNeeded() }
     }
 
     private func startIfNeeded() async throws {
@@ -118,6 +187,20 @@ actor DownloadCoordinator: DownloadCoordinating {
                     for await event in stream { await self?.receive(event, from: kind) }
                 })
             }
+            observers.append(Task { [weak self, initialPreferences] in
+                let changes = NotificationCenter.default.notifications(named: UserDefaults.didChangeNotification)
+                    .map { _ in DownloadConfiguration.saved }
+                var previous = initialPreferences
+                if let current = DownloadConfiguration.saved, previous != current {
+                    previous = current
+                    await self?.updateConfiguration(current)
+                }
+                for await current in changes {
+                    guard let current, current != previous else { continue }
+                    previous = current
+                    await self?.updateConfiguration(current)
+                }
+            })
             let statuses = await network()
             observers.append(Task { [weak self] in
                 for await status in statuses { await self?.networkChanged(status) }
@@ -132,6 +215,18 @@ actor DownloadCoordinator: DownloadCoordinating {
             }
         }
         awaitingDelivery = restored.awaitingDelivery
+        for job in queue {
+            watch(job.snapshot)
+            let id = job.snapshot.id
+            // allTasks can be empty just before delivery. Give the delegate a
+            // bounded head start, but do not hold a source slot or the writer lock.
+            if awaitingDelivery[id] != nil {
+                delays[id] = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                    await self?.wake(id)
+                }
+            }
+        }
         ready = true
         publish()
     }
@@ -156,7 +251,19 @@ actor DownloadCoordinator: DownloadCoordinating {
     }
 
     private func networkChanged(_ status: NetworkMonitor.Status) {
-        connected = status.allowsDownloads(wifiOnly: scheduler.configuration.wifiOnly)
+        guard networkStatus != status else { return }
+        let first = networkStatus == nil
+        networkStatus = status
+        // The first allowed path immediately schedules work. Avoid an extra
+        // .queued snapshot between enqueue and .resolving for that transition.
+        if !first || !connected { publish() }
+        schedule()
+    }
+
+    func updateConfiguration(_ configuration: DownloadConfiguration) {
+        guard scheduler.configuration != configuration else { return }
+        scheduler.configuration = configuration
+        publish()
         schedule()
     }
 
@@ -173,7 +280,12 @@ actor DownloadCoordinator: DownloadCoordinating {
         if queue[i].snapshot.state == .failed && job.snapshot.state != .failed {
             failureStore?.remove(job.request.jobID)
         }
+        let old = queue[i].snapshot
         queue[i] = job
+        if old.state != job.snapshot.state || old.progress < job.snapshot.progress ||
+            old.downloadedBytes < job.snapshot.downloadedBytes {
+            watch(job.snapshot)
+        }
         publish(event ?? .stateChanged(jobID: job.request.jobID, state: job.snapshot.state,
                                        message: job.snapshot.errorMessage))
     }
@@ -184,6 +296,10 @@ actor DownloadCoordinator: DownloadCoordinating {
         await acquire()
         defer { release() }
         try await startIfNeeded()
+        let episodes = Set(requests.map(\.episodeRef.id))
+        if queue.contains(where: { $0.snapshot.state == .completed && episodes.contains($0.request.episodeRef.id) }) {
+            try await refreshLibraryRows()
+        }
         try DownloadScheduler.validate(requests, against: queue)
         for request in requests {
             let job = DownloadJob(request: request)
@@ -191,6 +307,29 @@ actor DownloadCoordinator: DownloadCoordinating {
             queue.append(job)
             publish(.stateChanged(jobID: request.jobID, state: .queued, message: nil))
         }
+    }
+
+    // A missing terminal callback must not reserve this source forever. Reset
+    // only on a state change or actual progress (including time-only HLS).
+    private func watch(_ snapshot: DownloadJobSnapshot) {
+        let id = snapshot.id
+        watchdogs.removeValue(forKey: id)?.cancel()
+        guard [DownloadState.resolving, .downloading, .verifying].contains(snapshot.state) else { return }
+        watchdogs[id] = Task { [weak self, inactivityTimeout] in
+            // Device sleep is not evidence of a stalled background transfer.
+            do { try await Task.sleep(for: inactivityTimeout, clock: .suspending) } catch { return }
+            await self?.timedOut(id)
+        }
+    }
+
+    private func timedOut(_ id: UUID) async {
+        await acquire()
+        defer { release() }
+        guard !Task.isCancelled, let i = try? index(id) else { return }
+        watchdogs[id] = nil
+        stopWorker(id)
+        let job = queue[i]
+        await recover(job, from: AppError.sourceTimeout(sourceID: job.request.sourceID))
     }
 
     private func stopWorker(_ id: UUID) {
@@ -203,11 +342,25 @@ actor DownloadCoordinator: DownloadCoordinating {
         await acquire()
         defer { release() }
         try await startIfNeeded()
-        var job = queue[try index(jobID)]
+        let current = queue[try index(jobID)]
+        var job = current
         let downloading = job.snapshot.state == .downloading
         try job.transition(to: .paused)
-        if downloading, let handle = job.handle { try await engines[handle.engineKind]?.pause(handle) }
-        try await save(job)
+        if downloading, let handle = job.handle, let engine = engines[handle.engineKind] {
+            try await engine.pause(handle)
+            // Files cancel and recreate the task. HLS merely suspends it.
+            if handle.engineKind == .directMP4 {
+                job.handle = TransferHandle(id: handle.id, engineKind: handle.engineKind,
+                                            systemTaskIdentifier: nil, createdAt: handle.createdAt)
+            }
+        }
+        do {
+            try await save(job)
+        } catch {
+            // Don't leave the UI in .downloading with a stopped engine.
+            if downloading { await recover(current, from: error) }
+            throw error
+        }
         stopWorker(jobID)
     }
 
@@ -219,7 +372,10 @@ actor DownloadCoordinator: DownloadCoordinating {
         guard [DownloadState.paused, .waitingForVerification, .waitingForLogin].contains(job.snapshot.state) else {
             throw AppError.downloadFailed(reason: "任务不可恢复")
         }
-        if job.snapshot.state == .waitingForLogin {
+        if job.snapshot.state != .paused {
+            // Account settings or the source origin may have changed while waiting.
+            job.scope = nil
+            job.refreshPending = false
             job.refreshedSession = false
             job.generation = nil
         }
@@ -239,6 +395,7 @@ actor DownloadCoordinator: DownloadCoordinating {
         try DownloadScheduler.validate([job.request], against: queue.filter { $0.request.jobID != jobID })
         try job.transition(to: .queued)
         job.snapshot.retryCount = 0
+        job.scope = nil
         job.renewedURL = false
         job.refreshedSession = false
         job.refreshPending = false
@@ -356,16 +513,26 @@ actor DownloadCoordinator: DownloadCoordinating {
                 }
                 guard let engine = engines[kind] else { throw AppError.offlineNotSupported(reason: "未安装下载引擎") }
                 job.snapshot.assetType = kind
-                if kind == .nativeHLS {
-                    // A new system task does not inherit the failed attempt's timeline.
-                    job.snapshot.progress = 0
-                    job.snapshot.downloadedBytes = 0
-                    job.snapshot.expectedBytes = nil
-                }
+                // Starting from a fresh ticket never inherits a previous timeline.
+                job.snapshot.progress = 0
+                job.snapshot.downloadedBytes = 0
+                job.snapshot.expectedBytes = nil
                 job.handle = try await engine.start(request: job.request, ticket: ticket)
                 DeviceLog.shared.record(.downloadStarted, job: id)
             } else if let handle = job.handle, let engine = engines[handle.engineKind] {
-                try await engine.resume(handle)
+                do {
+                    try await engine.resume(handle)
+                    if let file = engine as? any CheckpointTransferEngine,
+                       let current = await file.currentHandle(for: id) { job.handle = current }
+                } catch AppError.downloadFailed {
+                    // A suspended system task can disappear after restore. Drop
+                    // only the stale handle; the next run must resolve a new ticket.
+                    try await engine.cancel(handle)
+                    job.handle = nil
+                    try job.transition(to: .queued)
+                    try await save(job)
+                    return
+                }
             } else {
                 throw AppError.downloadFailed(reason: "找不到下载引擎")
             }
@@ -437,7 +604,7 @@ actor DownloadCoordinator: DownloadCoordinating {
         do {
             if awaitingDelivery[id] == kind, [DownloadState.queued, .resolving].contains(job.snapshot.state) {
                 switch event {
-                case .completed, .failed:
+                case .completed, .failed, .stateChanged(_, .verifying, _):
                     stopWorker(id)
                     if job.snapshot.state == .queued { try job.transition(to: .resolving) }
                     try job.transition(to: .downloading)
@@ -448,11 +615,19 @@ actor DownloadCoordinator: DownloadCoordinating {
             switch event {
             case let .progress(_, fraction, written, expected):
                 guard job.snapshot.state == .downloading, fraction.isFinite, written >= 0 else { return }
-                job.snapshot.progress = max(0, min(1, fraction))
-                job.snapshot.downloadedBytes = written
-                job.snapshot.expectedBytes = expected
+                // Different HLS media selections can report overlapping ranges
+                // and zero parent byte counts. Only a new attempt resets these.
+                let progress = max(kind == .nativeHLS ? job.snapshot.progress : 0, min(1, fraction))
+                let bytes = kind == .nativeHLS ? max(written, job.snapshot.downloadedBytes) : written
+                let total: Int64? = expected.flatMap { $0 > 0 && $0 >= bytes ? $0 : nil }
+                guard progress != job.snapshot.progress || bytes != job.snapshot.downloadedBytes ||
+                      total != job.snapshot.expectedBytes else { return }
+                job.snapshot.progress = progress
+                job.snapshot.downloadedBytes = bytes
+                job.snapshot.expectedBytes = total
                 job.snapshot.updatedAt = Date()
-                try await save(job, event: event)
+                try await save(job, event: .progress(jobID: id, progress: progress, downloadedBytes: bytes,
+                                                     expectedBytes: total))
             case .stateChanged(_, let state, _):
                 switch state {
                 case .verifying where job.snapshot.state == .downloading:
@@ -460,12 +635,18 @@ actor DownloadCoordinator: DownloadCoordinating {
                     try job.transition(to: .verifying)
                     try await save(job)
                 case .waitingForVerification, .waitingForLogin:
+                    if let handle = job.handle {
+                        try await engines[kind]?.cancel(handle)
+                        job.handle = nil
+                    }
                     try job.transition(to: state)
                     try await save(job)
                 default: break // Control acknowledgements and unverified completion are not commands.
                 }
             case .failed(_, let error):
-                await recover(job, from: error)
+                // User cancellation was persisted before calling the engine and
+                // is filtered above. An unsolicited OS cancellation is recoverable.
+                await recover(job, from: error == .cancelled ? AppError.networkUnavailable : error)
             case .completed(_, let asset):
                 guard asset.isPlayableOffline, !asset.isMissing, asset.sizeBytes > 0, asset.jobID == id,
                       asset.assetType == kind, asset.canonicalAnimeID == job.request.canonicalAnimeID,
@@ -491,6 +672,7 @@ actor DownloadCoordinator: DownloadCoordinating {
                 job.snapshot.updatedAt = asset.verifiedAt
                 DeviceLog.shared.record(.downloadSaved, job: id, value: asset.sizeBytes)
                 queue[i] = job
+                watch(job.snapshot)
                 publish(event)
             }
         } catch {
@@ -525,7 +707,7 @@ actor DownloadCoordinator: DownloadCoordinating {
         case .cancelled:
             target = .cancelled
         default:
-            if Self.transient(error), job.snapshot.retryCount < min(3, scheduler.configuration.maxAutoRetries) {
+            if Self.transient(error), job.snapshot.retryCount < min(5, scheduler.configuration.maxAutoRetries) {
                 delay = .seconds(1 << max(0, job.snapshot.retryCount))
                 job.snapshot.retryCount += 1
                 target = .queued
@@ -535,8 +717,14 @@ actor DownloadCoordinator: DownloadCoordinating {
         }
         do {
             if let handle = job.handle {
-                try await engines[handle.engineKind]?.cancel(handle)
-                job.handle = nil
+                if delay != nil, current.snapshot.state == .downloading,
+                   let engine = engines[handle.engineKind] as? any CheckpointTransferEngine,
+                   let checkpoint = await engine.currentHandle(for: id), checkpoint.systemTaskIdentifier == nil {
+                    job.handle = checkpoint
+                } else {
+                    try await engines[handle.engineKind]?.cancel(handle)
+                    job.handle = nil
+                }
             }
             try job.transition(to: target, message: error.errorDescription)
             if target == .failed {
@@ -566,6 +754,7 @@ actor DownloadCoordinator: DownloadCoordinating {
             guard let i = try? index(id) else { return }
             let issue = AppError.persistenceFailed(reason: "无法保存下载状态")
             try? queue[i].transition(to: .failed, message: issue.errorDescription)
+            watchdogs.removeValue(forKey: id)?.cancel()
             publish(.failed(jobID: id, error: issue))
         }
     }

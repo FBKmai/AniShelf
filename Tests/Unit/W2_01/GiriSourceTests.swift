@@ -37,7 +37,8 @@ private enum GiriFixture {
     static let labels = (1...12).map { String(format: "%02d", $0) }
     static let detail: String = {
         let playlists = ["cht", "chs"].map { route in
-            labels.map { "\($0)$https://akua.girigirilove.com/27203/\(route)/\($0)/playlist.m3u8" }.joined(separator: "#")
+            let available = route == "cht" ? labels : Array(labels.dropLast())
+            return available.map { "\($0)$https://akua.girigirilove.com/27203/\(route)/\($0)/playlist.m3u8" }.joined(separator: "#")
         }.joined(separator: "$$$")
         return #"""
         {"info":{
@@ -113,8 +114,9 @@ final class GiriSourceTests: XCTestCase {
         XCTAssertEqual(detail.year, 2026)
         XCTAssertEqual(detail.routes.map(\.name), ["cht", "chs"])
         XCTAssertEqual(detail.routes.map(\.subtitleTag), ["繁体中文", "简体中文"])
+        XCTAssertEqual(detail.routes.map { $0.episodes.count }, [12, 11])
         for route in detail.routes {
-            XCTAssertEqual(route.episodes.map(\.title), GiriFixture.labels)
+            XCTAssertEqual(route.episodes.map(\.title), Array(GiriFixture.labels.prefix(route.episodes.count)))
             for (index, episode) in route.episodes.enumerated() {
                 XCTAssertEqual(episode.sourceAnimeID, "27203")
                 XCTAssertEqual(episode.routeID, route.id)
@@ -136,6 +138,42 @@ final class GiriSourceTests: XCTestCase {
         XCTAssertEqual(calls.first?.request.httpMethod, "GET")
         XCTAssertEqual(calls.first?.request.url?.absoluteString,
                        "https://m3u8.girigirilove.com/api.php/Vod/get_detail?vod_id=27203")
+    }
+
+    func testPackagedSourcePreservesMP4SpecialsEvenWhenTotalIsZero() async throws {
+        let rules = try await RuleCatalog(directory: URL.temporaryDirectory.appending(path: UUID().uuidString)).rules()
+        let rule = try XCTUnwrap(rules.first { $0.id == GiriFixture.reference.sourceID })
+        let descriptor = try SourceRegistry.descriptor(for: rule, native: GiriSource.defaultDescriptor)
+        XCTAssertTrue(descriptor.allowedHosts.contains("ana.girigirilove.com"))
+        let body = #"""
+        {"code":1,"info":{"vod_id":25524,"vod_name":"葬送的芙莉莲","vod_total":0,"vod_play_from":"chs",
+         "vod_play_url":"01$https://ana.girigirilove.com/01.mp4#SP01$https://ana.girigirilove.com/SP01.mp4"}}
+        """#
+        let source = GiriSource(descriptor: descriptor, client: GiriMockClient(body))
+        let detail = try await source.detail(reference: .init(sourceID: descriptor.id, sourceAnimeID: "25524", detailURL: nil))
+        let route = try XCTUnwrap(detail.routes.first)
+        XCTAssertEqual(route.episodes.map(\.title), ["01", "SP01"])
+        let special = try XCTUnwrap(route.episodes.last)
+        XCTAssertNil(special.episodeNumber)
+        let ticket = try await source.resolve(episode: special, intent: .preview)
+        XCTAssertEqual(ticket.kind, .mp4)
+        XCTAssertEqual(ticket.requestPolicy.allowedHosts, ["ana.girigirilove.com"])
+        XCTAssertNil(ticket.requestPolicy.cookieScope)
+    }
+
+    func testRepointedSiteRequiresExplicitMediaHostEvenForGiriCDNs() async throws {
+        var descriptor = GiriSource.defaultDescriptor
+        descriptor.baseURL = try XCTUnwrap(URL(string: "https://site.example.org"))
+        descriptor.allowedHosts = ["site.example.org", "media.example.org"]
+        let source = GiriSource(descriptor: descriptor, client: GiriMockClient(""))
+        for url in ["https://ana.girigirilove.com/01.mp4", "https://cdn2.girigirilove.com/01.m3u8"] {
+            do {
+                _ = try await source.resolve(episode: GiriFixture.episode(url), intent: .preview)
+                XCTFail("Re-pointed site inherited Giri CDN privileges")
+            } catch AppError.ruleRejected { }
+        }
+        let ticket = try await source.resolve(episode: GiriFixture.episode("https://media.example.org/01.mp4"), intent: .preview)
+        XCTAssertEqual(ticket.requestPolicy.allowedHosts, ["media.example.org"])
     }
 
     func testMP4OnRotatedCDNPreservesQueryAndRejectsUnsafeURLs() async throws {

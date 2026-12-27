@@ -56,6 +56,7 @@ actor NativeHLSDownloadEngine: TransferEngine {
     private func connect() -> AVAssetDownloadURLSession {
         if let session { return session }
         let configuration = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
+        if sessionIdentifier == RoutedHLSDownloads.directIdentifier { configuration.preferDirectConnection() }
         configuration.sessionSendsLaunchEvents = true
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil

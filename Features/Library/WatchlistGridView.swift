@@ -42,7 +42,7 @@ struct WatchlistGridView: View {
                     }
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 190), spacing: 12)], spacing: 18) {
+                PosterGrid {
                     ForEach(filteredItems) { item in
                         watchlistCard(item)
                     }
@@ -52,26 +52,23 @@ struct WatchlistGridView: View {
     }
 
     private var statusFilterBar: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                filterPill("全部", count: model.watchlist.items.count, active: selectedStatus == nil) {
-                    selectedStatus = nil
-                }
-                ForEach(WatchlistStatus.allCases) { status in
-                    let count = model.watchlist.items.filter { $0.status == status }.count
-                    filterPill(status.displayTitle, count: count, active: selectedStatus == status) {
-                        selectedStatus = status
-                    }
+        FlowLayout(spacing: 8) {
+            filterPill("全部", count: model.watchlist.items.count, active: selectedStatus == nil) {
+                selectedStatus = nil
+            }
+            ForEach(WatchlistStatus.allCases) { status in
+                let count = model.watchlist.items.filter { $0.status == status }.count
+                filterPill(status.displayTitle, count: count, active: selectedStatus == status) {
+                    selectedStatus = status
                 }
             }
         }
-        .scrollIndicators(.hidden)
     }
 
     private func filterPill(_ title: String, count: Int, active: Bool, action: @escaping @MainActor () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Text(title).lineLimit(1)
+                Text(title)
                 if count > 0 {
                     Text("\(count)")
                         .font(.caption2.monospacedDigit())
@@ -96,44 +93,33 @@ struct WatchlistGridView: View {
             }
             return false
         }()
-        return Button {
+        let open = {
             model.openOnlineDetail(
                 reference: item.reference,
                 canonicalID: item.canonicalID,
                 title: item.title,
                 router: router
             )
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                WatchlistCover(title: item.title, url: item.coverURL)
-                    .overlay(alignment: .topLeading) {
-                        Label(item.status.displayTitle, systemImage: item.status.systemImage)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .padding(.horizontal, 7).padding(.vertical, 4)
-                            .foregroundStyle(.white)
-                            .background(.black.opacity(0.72), in: Capsule())
-                            .padding(6)
-                    }
-                    .overlay {
-                        if isSelected {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Color.accentColor, lineWidth: 3)
-                        }
-                    }
-                Text(item.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2, reservesSpace: true)
-                Text(subtitle(for: item))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        return VStack(alignment: .leading, spacing: 7) {
+            AnimePoster(url: item.coverURL, title: item.title, covers: model.covers, open: open)
+                .posterSelection(isSelected)
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.title).font(.subheadline.weight(.semibold))
+                    Label(item.status.displayTitle, systemImage: item.status.systemImage)
+                        .font(.caption.weight(.medium)).foregroundStyle(Color.accentColor)
+                    Text(subtitle(for: item)).font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
+        .frame(maxWidth: 200, alignment: .topLeading)
         .contextMenu {
             ForEach(WatchlistStatus.allCases) { status in
                 Button {
@@ -158,47 +144,5 @@ struct WatchlistGridView: View {
         if let remarks = item.remarks, !remarks.isEmpty { parts.append(remarks) }
         if parts.isEmpty { parts.append(item.sourceID) }
         return parts.joined(separator: " · ")
-    }
-}
-
-@MainActor
-private struct WatchlistCover: View {
-    let title: String
-    let url: URL?
-    @Environment(\.posterCache) private var cache
-    @State private var image: CGImage?
-
-    var body: some View {
-        Rectangle()
-            .fill(LinearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .aspectRatio(2.0 / 3.0, contentMode: .fit)
-            .overlay {
-                if let image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    ZStack {
-                        Image(systemName: "sparkles.rectangle.stack.fill")
-                            .resizable().scaledToFit()
-                            .foregroundStyle(.white.opacity(0.16))
-                            .rotationEffect(.degrees(-15))
-                        Text(String(title.prefix(1)))
-                            .font(.largeTitle.bold().width(.expanded))
-                            .foregroundStyle(.white)
-                            .shadow(radius: 5)
-                    }
-                    .padding()
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .accessibilityHidden(true)
-            .task(id: url) {
-                image = nil
-                guard let url, let cache else { return }
-                let fetched = try? await cache.image(remoteURL: url)
-                guard !Task.isCancelled else { return }
-                image = fetched
-            }
     }
 }

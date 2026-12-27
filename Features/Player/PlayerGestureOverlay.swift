@@ -15,6 +15,7 @@ enum PlayerDoubleTapZone: Equatable, Sendable {
 struct PlayerGestureOverlay: UIViewRepresentable {
     let isLocked: Bool
     let gesturesEnabled: Bool
+    let scrubContext: PlayerScrubContext?
     let duration: Double
     let currentPosition: @MainActor () -> Double
     let fallbackVolume: @MainActor () -> Float
@@ -22,7 +23,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
     let onSingleTap: @MainActor () -> Void
     let onDoubleTap: @MainActor (PlayerDoubleTapZone) -> Void
     let onLongPressChanged: @MainActor (Bool) -> Void
-    let onScrubChanged: @MainActor (Double, Double) -> Void
+    let onScrubChanged: @MainActor (PlayerScrubPreviewState) -> Void
     let onScrubEnded: @MainActor (Double) -> Void
     let onScrubCancelled: @MainActor () -> Void
     let onBrightnessChanged: @MainActor (Double) -> Void
@@ -42,6 +43,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
     private func sync(_ view: PlayerGestureHostView) {
         view.isLocked = isLocked
         view.gesturesEnabled = gesturesEnabled
+        view.scrubContext = scrubContext
         view.duration = duration
         view.currentPosition = currentPosition
         view.fallbackVolume = fallbackVolume
@@ -61,6 +63,7 @@ struct PlayerGestureOverlay: UIViewRepresentable {
 @MainActor
 final class PlayerGestureHostView: UIView, UIGestureRecognizerDelegate {
     private enum PanAxis {
+        case ignored
         case undecided
         case scrub
         case brightness
@@ -69,6 +72,12 @@ final class PlayerGestureHostView: UIView, UIGestureRecognizerDelegate {
 
     var isLocked = false
     var gesturesEnabled = true
+    var scrubContext: PlayerScrubContext? {
+        didSet {
+            // SwiftUI clears the HUD on the same change. Never publish state from updateUIView.
+            if oldValue != scrubContext { scrub = nil }
+        }
+    }
     var duration: Double = 0
     var currentPosition: @MainActor () -> Double = { 0 }
     var fallbackVolume: @MainActor () -> Float = { 1 }
@@ -76,7 +85,7 @@ final class PlayerGestureHostView: UIView, UIGestureRecognizerDelegate {
     var onSingleTap: @MainActor () -> Void = {}
     var onDoubleTap: @MainActor (PlayerDoubleTapZone) -> Void = { _ in }
     var onLongPressChanged: @MainActor (Bool) -> Void = { _ in }
-    var onScrubChanged: @MainActor (Double, Double) -> Void = { _, _ in }
+    var onScrubChanged: @MainActor (PlayerScrubPreviewState) -> Void = { _ in }
     var onScrubEnded: @MainActor (Double) -> Void = { _ in }
     var onScrubCancelled: @MainActor () -> Void = {}
     var onBrightnessChanged: @MainActor (Double) -> Void = { _ in }
@@ -92,14 +101,14 @@ final class PlayerGestureHostView: UIView, UIGestureRecognizerDelegate {
 
     private var panAxis: PanAxis = .undecided
     private var panStartPoint: CGPoint = .zero
-    private var panStartPosition: Double = 0
+    private var scrub: PlayerScrub?
     private var panStartLevel: Double = 0.5
-    private var latestScrubTarget: Double = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
-        isMultipleTouchEnabled = false
+        isMultipleTouchEnabled = true
+        accessibilityElementsHidden = true
 
         volumeView.alpha = 0.01
         volumeView.isUserInteractionEnabled = false
@@ -116,6 +125,7 @@ final class PlayerGestureHostView: UIView, UIGestureRecognizerDelegate {
         longPress.allowableMovement = 25
         longPress.delegate = self
 
+        pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
 
@@ -135,13 +145,22 @@ final class PlayerGestureHostView: UIView, UIGestureRecognizerDelegate {
             return true
         }
         guard !isLocked, gesturesEnabled else { return false }
-        if gestureRecognizer === pan {
-            let point = gestureRecognizer.location(in: self)
-            let edgeGuard: CGFloat = 24
-            guard bounds.width > edgeGuard * 2, bounds.height > edgeGuard * 2 else { return false }
-            return point.x >= edgeGuard && point.x <= bounds.width - edgeGuard &&
-                point.y >= edgeGuard && point.y <= bounds.height - edgeGuard
+        return gestureRecognizer !== pan || panAxis != .ignored
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === pan else { return true }
+        guard pan.numberOfTouches == 0 else {
+            cancelPan()
+            return false
         }
+        // Test the actual touch-down, not the location after UIKit's pan threshold.
+        let start = touch.location(in: self)
+        guard !isLocked, gesturesEnabled, bounds.width > 48, bounds.height > 48,
+              bounds.insetBy(dx: 24, dy: 24).contains(start) else { return false }
+        panStartPoint = start
+        panAxis = .undecided
+        scrub = scrubContext == nil ? nil : PlayerScrub(position: currentPosition(), duration: duration, size: bounds.size)
         return true
     }
 
@@ -179,20 +198,26 @@ final class PlayerGestureHostView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        guard !isLocked, gesturesEnabled, recognizer.numberOfTouches <= 1,
+              recognizer.state != .cancelled, recognizer.state != .failed else {
+            cancelPan()
+            return
+        }
         let translation = recognizer.translation(in: self)
-        switch recognizer.state {
-        case .began:
-            panAxis = .undecided
-            panStartPoint = recognizer.location(in: self)
-            panStartPosition = currentPosition()
-            latestScrubTarget = panStartPosition
-        case .changed:
-            if panAxis == .undecided {
-                guard hypot(translation.x, translation.y) >= 12 else { return }
-                if abs(translation.x) >= abs(translation.y) {
-                    guard duration.isFinite, duration > 0 else { return }
-                    panAxis = .scrub
-                } else if panStartPoint.x < bounds.width * 0.5 {
+        let ended = recognizer.state == .ended
+        defer {
+            if ended {
+                panAxis = .ignored
+                scrub = nil
+            }
+        }
+        if panAxis == .undecided {
+            guard let direction = PlayerScrub.direction(for: translation) else { return }
+            switch direction {
+            case .horizontal:
+                panAxis = scrub == nil ? .ignored : .scrub
+            case .vertical:
+                if panStartPoint.x < bounds.width * 0.5 {
                     panAxis = .brightness
                     panStartLevel = Double(window?.windowScene?.screen.brightness ?? 0.5)
                 } else {
@@ -200,50 +225,49 @@ final class PlayerGestureHostView: UIView, UIGestureRecognizerDelegate {
                     panStartLevel = currentSystemVolume()
                 }
             }
-            switch panAxis {
-            case .undecided:
-                break
-            case .scrub:
-                let width = max(120, Double(bounds.width))
-                let fullSpan = min(180, max(60, duration * 0.25))
-                let rawDelta = (Double(translation.x) / width) * fullSpan
-                let target = min(duration, max(0, panStartPosition + rawDelta))
-                latestScrubTarget = target
-                onScrubChanged(target, target - panStartPosition)
-            case .brightness:
-                let span = max(120, Double(bounds.height) * 0.65)
-                let next = min(1, max(0, panStartLevel - Double(translation.y) / span))
+        }
+        switch panAxis {
+        case .ignored, .undecided:
+            return
+        case .scrub:
+            guard duration.isFinite, duration > 0,
+                  let preview = scrub?.preview(for: translation) else {
+                cancelPan()
+                return
+            }
+            if !ended {
+                onScrubChanged(preview)
+            } else if let target = preview.seekTarget {
+                // The lift can have a different translation than the last .changed.
+                onScrubEnded(target)
+            } else {
+                onScrubCancelled()
+            }
+        case .brightness, .volume:
+            if ended {
+                onVerticalGestureEnded()
+                return
+            }
+            let span = max(120, Double(bounds.height) * 0.65)
+            let next = min(1, max(0, panStartLevel - Double(translation.y) / span))
+            if panAxis == .brightness {
                 window?.windowScene?.screen.brightness = CGFloat(next)
                 onBrightnessChanged(next)
-            case .volume:
-                let span = max(120, Double(bounds.height) * 0.65)
-                let next = min(1, max(0, panStartLevel - Double(translation.y) / span))
+            } else {
                 applySystemVolume(next)
                 onVolumeChanged(next)
             }
-        case .ended:
-            switch panAxis {
-            case .scrub:
-                onScrubEnded(latestScrubTarget)
-            case .brightness, .volume:
-                onVerticalGestureEnded()
-            case .undecided:
-                break
-            }
-            panAxis = .undecided
-        case .cancelled, .failed:
-            switch panAxis {
-            case .scrub:
-                onScrubCancelled()
-            case .brightness, .volume:
-                onVerticalGestureEnded()
-            case .undecided:
-                break
-            }
-            panAxis = .undecided
-        default:
-            break
         }
+    }
+
+    private func cancelPan() {
+        switch panAxis {
+        case .scrub: onScrubCancelled()
+        case .brightness, .volume: onVerticalGestureEnded()
+        case .ignored, .undecided: break
+        }
+        panAxis = .ignored
+        scrub = nil
     }
 
     private func volumeSlider() -> UISlider? {

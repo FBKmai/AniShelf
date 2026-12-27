@@ -38,7 +38,8 @@ actor CoverCache {
         if let workID { loading[workID] = token }
         defer { if let workID, loading[workID] == token { loading[workID] = nil } }
         let policy = RequestPolicy(allowedHosts: [host], referer: nil, origin: nil, userAgent: nil,
-                                   cookieScope: nil, timeoutSeconds: 15)
+                                   cookieScope: nil, timeoutSeconds: 15,
+                                   prefersDirect: LziSource.directHosts.contains(host), maximumResponseBytes: 8_388_608)
         let response: HTTPResponseDTO
         do {
             response = try await client.send(URLRequest(url: remoteURL), policy: policy)

@@ -23,6 +23,8 @@ struct PlayerScreenView: View {
     let workTitle: String?
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.scenePhase) private var scenePhase
     @State private var interaction = 0
     @State private var activeSidePanel: SidePanel?
     @State private var compactSheetPanel: SidePanel?
@@ -52,33 +54,14 @@ struct PlayerScreenView: View {
             DuoGeometryReaderView { metrics in
                 let layout = PlayerLayout(metrics)
                 let showSecondary = shouldShowSecondary(layout)
-                let axisLayout = (layout.isSideDrawer || !showSecondary)
-                    ? AnyLayout(HStackLayout(spacing: 0))
-                    : AnyLayout(VStackLayout(spacing: 0))
-
-                axisLayout {
+                let stage = showSecondary ? layout.video : layout.immersive
+                let drawer = showSecondary ? (layout.drawer ?? .zero) : .zero
+                CreaseAvoidingSplitContainer(metrics: metrics.playerFrames(video: stage, drawer: drawer)) {
                     videoStage(layout: layout, metrics: metrics, showSecondary: showSecondary)
-                        .frame(
-                            width: showSecondary && layout.isSideDrawer ? layout.video.width : nil,
-                            height: showSecondary && !layout.isSideDrawer ? layout.video.height : nil
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if showSecondary, let drawerRect = layout.drawer {
-                        if layout.creaseGap > 0 {
-                            Color.clear
-                                .frame(
-                                    width: layout.isSideDrawer ? layout.creaseGap : nil,
-                                    height: layout.isSideDrawer ? nil : layout.creaseGap
-                                )
-                        }
+                } secondary: {
+                    if showSecondary {
                         secondaryPane(layout: layout)
-                            .frame(
-                                width: layout.isSideDrawer ? drawerRect.width : nil,
-                                height: layout.isSideDrawer ? nil : drawerRect.height
-                            )
-                            .frame(maxWidth: layout.isSideDrawer ? nil : .infinity,
-                                   maxHeight: layout.isSideDrawer ? .infinity : nil)
+                            .padding(metrics.playerInsets(in: drawer, layoutDirection: layoutDirection))
                     }
                 }
                 .onChange(of: layout.drawer != nil, initial: true) { _, canSplit in
@@ -102,13 +85,19 @@ struct PlayerScreenView: View {
             session.syncPreferences()
         }
         .task(id: interaction) {
-            guard controlsVisible, !voiceOver, !isScrubbingTimeline,
+            guard controlsVisible, !voiceOver, !isScrubbingTimeline, scrubPreview == nil,
                   activeSidePanel == nil, compactSheetPanel == nil else { return }
             do { try await Task.sleep(for: .seconds(3.2)) } catch { return }
-            guard !isScrubbingTimeline, activeSidePanel == nil, compactSheetPanel == nil,
+            guard !voiceOver, !isScrubbingTimeline, scrubPreview == nil,
+                  activeSidePanel == nil, compactSheetPanel == nil,
                   session.errorMessage == nil else { return }
             withAnimation(.easeOut(duration: 0.18)) { controlsVisible = false }
         }
+        .onChange(of: voiceOver) { _, enabled in
+            if enabled { controlsVisible = true }
+            interaction += 1
+        }
+        .onChange(of: scrubPreview != nil) { _, _ in interaction += 1 }
         .onChange(of: activeSidePanel) { _, _ in interaction += 1 }
         .onChange(of: compactSheetPanel) { _, _ in interaction += 1 }
         .onChange(of: isScrubbingTimeline) { _, _ in interaction += 1 }
@@ -163,10 +152,34 @@ struct PlayerScreenView: View {
         return activeSidePanel != nil
     }
 
+    private func scrubContext(for size: CGSize) -> PlayerScrubContext? {
+        guard scenePhase == .active, !voiceOver, !isLocked, session.preferences.gesturesEnabled,
+              !isScrubbingTimeline, compactSheetPanel == nil, pendingQueue == nil,
+              !session.isSwitchingRoute, session.errorMessage == nil,
+              session.duration.isFinite, session.duration > 0,
+              let item = session.player.currentItem else { return nil }
+        return PlayerScrubContext(itemID: ObjectIdentifier(item), stageSize: size)
+    }
+
+    private func finishScrub(at target: Double, context: PlayerScrubContext?) {
+        scrubPreview = nil
+        guard let context else { return }
+        Task { @MainActor in
+            // A queue or route change may replace the item between lift and this task.
+            guard scrubContext(for: context.stageSize) == context else { return }
+            await session.seek(to: target)
+        }
+    }
+
     // MARK: - Video Stage (Two-Layer Zero-Jump)
 
     private func videoStage(layout: PlayerLayout, metrics: DuoLayoutMetrics, showSecondary: Bool) -> some View {
-        let tier = layout.activeWidthTier(showingSecondary: showSecondary)
+        let stage = showSecondary ? layout.video : layout.immersive
+        let insets = metrics.playerInsets(in: stage, layoutDirection: layoutDirection)
+        let tier = layout.activeWidthTier(showingSecondary: showSecondary, insets: insets)
+        let gestureSize = CGSize(width: stage.width - insets.leading - insets.trailing,
+                                 height: stage.height - insets.top - insets.bottom)
+        let context = scrubContext(for: gestureSize)
         let allowFullBleedVideo = !layout.isCreased && !showSecondary
 
         return ZStack {
@@ -175,6 +188,7 @@ struct PlayerScreenView: View {
                 PlayerGestureOverlay(
                     isLocked: isLocked,
                     gesturesEnabled: session.preferences.gesturesEnabled,
+                    scrubContext: context,
                     duration: session.duration,
                     currentPosition: { session.currentPosition },
                     fallbackVolume: { session.player.volume },
@@ -182,20 +196,9 @@ struct PlayerScreenView: View {
                     onSingleTap: handleSingleTap,
                     onDoubleTap: handleDoubleTap,
                     onLongPressChanged: handleLongPress,
-                    onScrubChanged: { target, delta in
-                        scrubPreview = PlayerScrubPreviewState(
-                            targetSeconds: target,
-                            durationSeconds: session.duration,
-                            deltaSeconds: delta
-                        )
-                    },
-                    onScrubEnded: { target in
-                        scrubPreview = nil
-                        Task { await session.seek(to: target) }
-                    },
-                    onScrubCancelled: {
-                        scrubPreview = nil
-                    },
+                    onScrubChanged: { scrubPreview = $0 },
+                    onScrubEnded: { finishScrub(at: $0, context: context) },
+                    onScrubCancelled: { scrubPreview = nil },
                     onBrightnessChanged: { value in
                         showLevelHUD(kind: .brightness, value: value)
                     },
@@ -206,14 +209,16 @@ struct PlayerScreenView: View {
                         scheduleHideLevelHUD()
                     }
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(insets)
             }
 
             // Layer 2: Failure, HUDs & Responsive Chrome (always respects safe area + Duo occlusions)
             ZStack {
                 if let message = session.errorMessage {
-                    failurePanel(message, compactHeight: (showSecondary ? layout.video.height : layout.immersive.height) < 240)
+                    failurePanel(message, compactHeight: gestureSize.height < 240)
                 } else if session.currentEpisode == nil && session.player.currentItem == nil {
-                    failurePanel("没有可播放的剧集，请返回后重新选择。", compactHeight: false)
+                    failurePanel("没有可播放的剧集，请返回后重新选择。", compactHeight: gestureSize.height < 240)
                 } else {
                     if session.player.currentItem == nil, let episode = session.currentEpisode, pendingQueue == nil {
                         Button("播放 \(episode.playerTitle)") { select(episode) }
@@ -221,15 +226,15 @@ struct PlayerScreenView: View {
                     }
 
                     // Transient HUDs
-                    if let ripple = seekRipple {
-                        PlayerSeekRippleHUD(state: ripple)
-                    }
-                    if let scrub = scrubPreview {
-                        PlayerScrubPreviewHUD(state: scrub)
-                    } else if let level = levelHUD {
-                        PlayerLevelHUD(state: level)
-                    } else if session.isBuffering && pendingQueue == nil && session.player.currentItem != nil {
-                        PlayerBufferingHUD()
+                    if scrubPreview == nil {
+                        if let ripple = seekRipple {
+                            PlayerSeekRippleHUD(state: ripple)
+                        }
+                        if let level = levelHUD {
+                            PlayerLevelHUD(state: level)
+                        } else if session.isBuffering && pendingQueue == nil && session.player.currentItem != nil {
+                            PlayerBufferingHUD()
+                        }
                     }
 
                     // Top boost pill & Stats for Nerds
@@ -259,8 +264,12 @@ struct PlayerScreenView: View {
                     } else if layout.isTabletop && showSecondary {
                         tabletopTopOverlay
                     } else if controlsVisible {
-                        chromeOverlay(layout: layout, tier: tier, showSecondary: showSecondary)
+                        chromeOverlay(layout: layout, tier: tier)
                     }
+                }
+
+                if let scrub = scrubPreview {
+                    PlayerScrubPreviewHUD(state: scrub)
                 }
 
                 if pendingQueue != nil {
@@ -270,8 +279,11 @@ struct PlayerScreenView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .padding(metrics.occlusionInsets)
+            .padding(insets)
+            .frame(width: stage.width, height: stage.height)
         }
+        .onChange(of: context) { _, _ in scrubPreview = nil }
+        .onDisappear { scrubPreview = nil }
         // Layer 1: Edge-to-edge video surface behind safe-area-respecting Layer 2
         .background {
             videoSurface
@@ -339,31 +351,37 @@ struct PlayerScreenView: View {
     private var tabletopTopOverlay: some View {
         VStack {
             if controlsVisible {
-                HStack(spacing: 6) {
+                let row = HStack(spacing: 6) {
                     dismissButtons
                     Text(displayTitle)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(minWidth: 0, idealWidth: 32, maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(-1)
                     if session.sleepTimer.isActive {
                         sleepBadge
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
-                .padding(8)
+                fittingRow(row)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+                    .padding(8)
             }
             Spacer(minLength: 0)
         }
         .buttonStyle(.plain)
     }
 
-    private func chromeOverlay(layout: PlayerLayout, tier: PlayerWidthTier, showSecondary: Bool) -> some View {
-        VStack(spacing: 0) {
+    private func chromeOverlay(layout: PlayerLayout, tier: PlayerWidthTier) -> some View {
+        let bars = VStack(spacing: 0) {
             topBar(tier: tier, canSplit: layout.drawer != nil)
             Spacer(minLength: 0)
-            bottomBar(layout: layout, tier: tier, showSecondary: showSecondary)
+            bottomBar(layout: layout, tier: tier)
+        }
+        return ViewThatFits(in: .vertical) {
+            bars
+            ScrollView { bars }
         }
         .buttonStyle(.plain)
         .padding(8)
@@ -371,7 +389,7 @@ struct PlayerScreenView: View {
     }
 
     private func topBar(tier: PlayerWidthTier, canSplit: Bool) -> some View {
-        HStack(spacing: 4) {
+        let row = HStack(spacing: 4) {
             dismissButtons
 
             VStack(alignment: .leading, spacing: 2) {
@@ -384,12 +402,14 @@ struct PlayerScreenView: View {
                     .foregroundStyle(.white.opacity(0.85))
             }
             .lineLimit(1)
-            .layoutPriority(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // A long title may truncate; it must never push the close/lock/menu buttons offstage.
+            .frame(minWidth: 0, idealWidth: 32, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(-1)
 
             if tier == .expanded && session.player.currentItem != nil {
                 Text(session.isOfflineAsset ? "离线" : "在线")
                     .font(.caption2.bold())
+                    .lineLimit(1)
                     .foregroundStyle(session.isOfflineAsset ? Color.mint : Color.cyan)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -426,9 +446,20 @@ struct PlayerScreenView: View {
             }
             .accessibilityIdentifier("player.more")
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 16))
+        return fittingRow(row)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // Only scroll when even the tier-specific row cannot fit at its natural size
+    // (e.g. large Dynamic Type or an unusually narrow fold). Keep the stage free otherwise.
+    private func fittingRow(_ row: some View) -> some View {
+        ViewThatFits(in: .horizontal) {
+            row
+            ScrollView(.horizontal) { row }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
@@ -449,23 +480,27 @@ struct PlayerScreenView: View {
         }
     }
 
-    private func bottomBar(layout: PlayerLayout, tier: PlayerWidthTier, showSecondary: Bool) -> some View {
-        VStack(spacing: 4) {
-            PlayerTimelineBar(
-                position: session.currentPosition,
-                buffered: session.bufferedPosition,
-                duration: session.duration,
-                compact: tier == .compact,
-                onSeek: { target in
-                    interaction += 1
-                    Task { await session.seek(to: target) }
-                },
-                onScrubbingChanged: { scrubbing in
-                    isScrubbingTimeline = scrubbing
-                }
-            )
+    private func timeline(compact: Bool = false) -> some View {
+        let previewPosition = scrubPreview.flatMap { $0.isCancelling ? nil : $0.targetSeconds }
+        return PlayerTimelineBar(
+            position: previewPosition ?? session.currentPosition,
+            buffered: session.bufferedPosition,
+            duration: session.duration,
+            compact: compact,
+            onSeek: { target in
+                interaction += 1
+                Task { await session.seek(to: target) }
+            },
+            onScrubbingChanged: { isScrubbingTimeline = $0 }
+        )
+        .allowsHitTesting(scrubPreview == nil)
+    }
 
-            HStack(spacing: tier == .compact ? 2 : 6) {
+    private func bottomBar(layout: PlayerLayout, tier: PlayerWidthTier) -> some View {
+        VStack(spacing: 4) {
+            timeline(compact: tier == .compact)
+
+            let row = HStack(spacing: tier == .compact ? 2 : 6) {
                 iconButton(session.isPlaying ? "暂停" : "播放", symbol: session.isPlaying ? "pause.fill" : "play.fill") {
                     interaction += 1
                     session.togglePlayPause()
@@ -538,6 +573,7 @@ struct PlayerScreenView: View {
                 }
                 .accessibilityIdentifier("player.drawer")
             }
+            fittingRow(row)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -579,15 +615,9 @@ struct PlayerScreenView: View {
             case .controls:
                 ScrollView {
                     VStack(spacing: 14) {
-                        PlayerTimelineBar(
-                            position: session.currentPosition,
-                            buffered: session.bufferedPosition,
-                            duration: session.duration,
-                            onSeek: { target in Task { await session.seek(to: target) } },
-                            onScrubbingChanged: { isScrubbingTimeline = $0 }
-                        )
+                        timeline()
 
-                        HStack(spacing: 16) {
+                        let transport = HStack(spacing: 16) {
                             iconButton("上一集", symbol: "backward.end.fill") {
                                 Task { try? await session.playPrevious() }
                             }
@@ -609,6 +639,7 @@ struct PlayerScreenView: View {
                             }
                             .disabled(!session.hasNextEpisode || pendingQueue != nil)
                         }
+                        fittingRow(transport)
 
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
                             deckPill("倍速 \(session.playbackRate.formatted())×", symbol: "speedometer") {
@@ -772,7 +803,7 @@ struct PlayerScreenView: View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
-                .frame(width: 40, height: 40)
+                .frame(minWidth: 40, minHeight: 40)
                 .contentShape(Rectangle())
         }
     }

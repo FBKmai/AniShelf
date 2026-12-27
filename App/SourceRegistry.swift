@@ -77,7 +77,9 @@ actor SourceRegistry: SearchCoordinating {
         }
         let descriptor = try Self.descriptor(for: rule, native: native)
         let transport: any SiteHTTPClientProtocol
-        if let access {
+        // The public Lzi API has no account flow. Do not attach a stale guest cookie,
+        // refresh credentials or present a WebKit challenge on CDN/region errors.
+        if let access, rule.id != LziSource.defaultDescriptor.id {
             transport = SiteRequestClient(descriptor: descriptor, client: client, access: access)
         } else {
             transport = client

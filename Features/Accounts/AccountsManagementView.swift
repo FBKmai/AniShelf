@@ -72,7 +72,7 @@ struct AccountRows: View {
             Text(account.displayName).font(.headline).foregroundStyle(.primary)
             Text(verbatim: account.origin).font(.caption.monospaced()).foregroundStyle(.secondary)
                 .environment(\.layoutDirection, .leftToRight)
-            Text(account.sessionStatus.accountTitle).font(.subheadline)
+            Text(account.sourceID == LziSource.defaultDescriptor.id ? "无需登录 · 旧会话可清理" : account.sessionStatus.accountTitle).font(.subheadline)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)

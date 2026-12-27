@@ -4,32 +4,39 @@ import SwiftUI
 struct DuoGeometryReaderView<Content: View>: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.layoutDirection) private var layoutDirection
+    private let avoidsObstructions: Bool
     private let content: @MainActor (DuoLayoutMetrics) -> Content
 
-    init(@ViewBuilder content: @escaping @MainActor (DuoLayoutMetrics) -> Content) {
+    init(avoidsObstructions: Bool = false,
+         @ViewBuilder content: @escaping @MainActor (DuoLayoutMetrics) -> Content) {
+        self.avoidsObstructions = avoidsObstructions
         self.content = content
     }
 
     var body: some View {
         GeometryReader { proxy in
-            // This reader respects the container safe area. Both the proposed size and
-            // the division are local to it; don't inset the resulting panes a second time.
+            // Only count overlap inside this reader. Immersive video handles occlusions
+            // on its controls instead of shrinking the video surface.
+            let occlusions = DuoDivisionReader.readOcclusions(from: proxy)
             let resolved = DuoLayoutPolicy.resolve(
                 size: proxy.size,
                 isRegularWidth: horizontalSizeClass == .regular,
                 division: DuoDivisionReader.read(from: proxy),
-                layoutDirection: layoutDirection
+                safeAreaInsets: avoidsObstructions ? proxy.safeAreaInsets : EdgeInsets(),
+                layoutDirection: layoutDirection,
+                occlusionInsets: avoidsObstructions
+                    ? DuoDivisionReader.occlusionInsets(for: occlusions, in: proxy.size, layoutDirection: layoutDirection)
+                    : EdgeInsets()
             )
             content(resolved.withEnvironment(
-                occlusions: DuoDivisionReader.readOcclusions(from: proxy),
+                occlusions: occlusions,
                 windowSafeAreaInsets: proxy.safeAreaInsets
             ))
         }
     }
 }
 
-/// Active-fold split container aligned with Apple iPhone Duo HIG: uses native
-/// ArrangementView(.split) on iOS 27.1+ Duo SDK and crease-spaced HStack/VStack on Compat.
+/// Native arrangement for physical folds; exact local frames for Compat and flat compact-width tabs.
 @MainActor
 struct DuoAdaptiveSplitContainer<Primary: View, Secondary: View>: View {
     let metrics: DuoLayoutMetrics
@@ -45,13 +52,14 @@ struct DuoAdaptiveSplitContainer<Primary: View, Secondary: View>: View {
 
     var body: some View {
         #if DUO_SDK
-        if #available(iOS 27.1, *), metrics.division.isActive {
+        if #available(iOS 27.1, *), metrics.division.isActive, metrics.secondaryFrame != nil {
             ArrangementView {
                 primary
             } secondary: {
                 secondary
             }
             .arrangementViewStyle(.split)
+            .padding(metrics.safeAreaInsets)
         } else {
             fallbackSplit
         }
@@ -62,32 +70,10 @@ struct DuoAdaptiveSplitContainer<Primary: View, Secondary: View>: View {
 
     @ViewBuilder
     private var fallbackSplit: some View {
-        if let secondaryFrame = metrics.secondaryFrame, !metrics.primaryFrame.isEmpty, !secondaryFrame.isEmpty {
-            if metrics.mode == .halfFoldedHorizontalSplit {
-                let gap = max(0, secondaryFrame.minY - metrics.primaryFrame.maxY)
-                VStack(spacing: gap) {
-                    primary
-                        .frame(maxWidth: .infinity)
-                        .frame(height: metrics.primaryFrame.height)
-                    secondary
-                        .frame(maxWidth: .infinity)
-                        .frame(height: secondaryFrame.height)
-                }
-            } else {
-                let gap = max(0, max(secondaryFrame.minX - metrics.primaryFrame.maxX,
-                                     metrics.primaryFrame.minX - secondaryFrame.maxX))
-                HStack(spacing: gap) {
-                    primary
-                        .frame(width: metrics.primaryFrame.width)
-                        .frame(maxHeight: .infinity)
-                    secondary
-                        .frame(width: secondaryFrame.width)
-                        .frame(maxHeight: .infinity)
-                }
-            }
+        if metrics.secondaryFrame != nil {
+            CreaseAvoidingSplitContainer(metrics: metrics) { primary } secondary: { secondary }
         } else {
-            primary
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            primary.inDuoPane(metrics.primaryFrame, metrics: metrics)
         }
     }
 }
@@ -132,6 +118,24 @@ struct CreaseAvoidingSplitContainer<Primary: View, Secondary: View>: View {
                 .contentShape(Rectangle())
                 .position(x: rect.midX, y: rect.midY)
         }
+    }
+}
+
+private struct DuoPaneModifier: ViewModifier {
+    @Environment(\.layoutDirection) private var layoutDirection
+    let frame: CGRect
+    let metrics: DuoLayoutMetrics
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(metrics.insets(for: frame, layoutDirection: layoutDirection))
+    }
+}
+
+extension View {
+    func inDuoPane(_ frame: CGRect, metrics: DuoLayoutMetrics) -> some View {
+        modifier(DuoPaneModifier(frame: frame, metrics: metrics))
     }
 }
 

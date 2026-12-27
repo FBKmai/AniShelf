@@ -109,6 +109,7 @@ final class DownloadsViewModel {
     private(set) var sections: [DownloadSection: [DownloadRowModel]] = [:]
     private(set) var selected: DownloadRowModel?
     private(set) var loaded = false
+    private(set) var restoreFailed = false
     private(set) var pending: Set<UUID> = []
     private(set) var storage: StorageSummaryDTO?
     private(set) var storageRevision = 0
@@ -194,13 +195,25 @@ final class DownloadsViewModel {
         selected = rows[row.id]
     }
 
+    private func restoreQueue() async {
+        do {
+            try await coordinator.restore()
+            guard !Task.isCancelled else { return }
+            restoreFailed = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            restoreFailed = true
+        }
+    }
+
+    func refresh() async {
+        await restoreQueue()
+        await refreshStorage()
+    }
+
     /// Called by the master only. SwiftUI cancels both streams when the tab disappears.
     func observe() async {
-        do { try await coordinator.restore() }
-        catch {
-            guard !Task.isCancelled else { return }
-            notice = "未能恢复全部下载任务。请稍后重新打开下载中心。"
-        }
+        await restoreQueue()
         guard !Task.isCancelled else { return }
         let provider = coordinator as? any DownloadEventProviding
         let snapshots = await coordinator.snapshots()
@@ -209,6 +222,7 @@ final class DownloadsViewModel {
         async let rates: Void = observeRates(events)
         for await queue in snapshots {
             guard !Task.isCancelled else { break }
+            if !queue.isEmpty { restoreFailed = false }
             apply(queue, measureFromSnapshots: events == nil)
         }
         _ = await rates
@@ -311,7 +325,18 @@ final class DownloadsViewModel {
                 case .cancel: try await coordinator.cancel(jobID: id)
                 case .remove: try await coordinator.remove(jobID: id)
                 }
-            } catch { failures += 1 }
+            } catch {
+                if targets.count == 1 {
+                    switch error as? AppError {
+                    case .persistenceFailed: notice = "无法保存下载状态，请检查可用空间并解锁设备后重试。"
+                    case .downloadFailed(reason: "重复或不匹配的下载任务"):
+                        notice = "这集已有下载任务或已完成，请查看现有记录。"
+                    default: notice = "任务状态已变化，请查看当前进度后重试。"
+                    }
+                    return
+                }
+                failures += 1
+            }
         }
         if failures > 0 { notice = "有 \(failures) 个任务操作失败，请检查当前状态后重试。" }
     }

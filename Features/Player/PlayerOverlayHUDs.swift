@@ -11,12 +11,6 @@ struct PlayerSeekRippleState: Equatable, Sendable {
     let sequence: Int
 }
 
-struct PlayerScrubPreviewState: Equatable, Sendable {
-    let targetSeconds: Double
-    let durationSeconds: Double
-    let deltaSeconds: Double
-}
-
 struct PlayerLevelHUDState: Equatable, Sendable {
     let kind: PlayerLevelHUDKind
     let value: Double
@@ -74,20 +68,30 @@ struct PlayerScrubPreviewHUD: View {
     let state: PlayerScrubPreviewState
 
     var body: some View {
-        let sign = state.deltaSeconds >= 0 ? "+" : "-"
-        let absDelta = abs(state.deltaSeconds)
-        VStack(spacing: 4) {
+        let sign = state.deltaSeconds >= 0 ? "+" : "−"
+        let accent: Color = state.isCancelling ? .orange : .mint
+        VStack(spacing: 6) {
             Text("\(PlayerTimelineBar.formatTime(state.targetSeconds)) / \(PlayerTimelineBar.formatTime(state.durationSeconds))")
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(.white)
-            Text("\(sign)\(PlayerTimelineBar.formatTime(absDelta))")
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(.mint)
+            ProgressView(value: state.targetSeconds / state.durationSeconds)
+                .progressViewStyle(.linear)
+                .tint(accent)
+            HStack(spacing: 8) {
+                Text("\(sign)\(PlayerTimelineBar.formatTime(abs(state.deltaSeconds)))")
+                Text(state.isCancelling ? "松手取消" : "上下滑动取消")
+            }
+            .font(.caption.monospacedDigit().weight(.semibold))
+            .foregroundStyle(accent)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 16))
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+        .frame(maxWidth: 228)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.black.opacity(0.84), in: RoundedRectangle(cornerRadius: 16))
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

@@ -21,7 +21,16 @@ struct DownloadsScreenView: View {
                 if !model.resumableIDs.isEmpty || !model.retryableIDs.isEmpty {
                     quickActionBar
                 }
-                if !model.loaded {
+                if model.restoreFailed {
+                    ContentUnavailableView {
+                        Label("无法读取下载队列", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("请解锁设备后重试。已有下载记录不会被清除。")
+                    } actions: {
+                        Button("重新读取") { Task { await model.refresh() } }
+                            .buttonStyle(.bordered)
+                    }
+                } else if !model.loaded {
                     ProgressView("正在读取下载队列").frame(maxWidth: .infinity)
                 } else if model.sections.isEmpty {
                     ContentUnavailableView("暂无下载任务", systemImage: "arrow.down.circle",
@@ -109,7 +118,7 @@ struct DownloadsScreenView: View {
             }
             await model.refreshStorage()
         }
-        .refreshable { await model.refreshStorage() }
+        .refreshable { await model.refresh() }
         .onChange(of: split, initial: true) { _, _ in syncDetail() }
         .onChange(of: model.selected?.id) { _, _ in syncDetail() }
         .onChange(of: router.selectedTab) { _, _ in syncDetail() }
@@ -141,6 +150,7 @@ struct DownloadsScreenView: View {
                 quickActionPills
                 Spacer(minLength: 0)
             }
+            .fixedSize(horizontal: true, vertical: false)
             VStack(alignment: .leading, spacing: 8) {
                 quickActionPills
             }
@@ -155,8 +165,7 @@ struct DownloadsScreenView: View {
                 Task { await model.resumeAll() }
             } label: {
                 Label("全部继续 (\(model.resumableIDs.count))", systemImage: "play.fill")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
@@ -167,9 +176,8 @@ struct DownloadsScreenView: View {
             Button {
                 Task { await model.retryAllFailed() }
             } label: {
-                Label("全部重试失败 (\(model.retryableIDs.count))", systemImage: "arrow.clockwise")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                Label("重试失败项 (\(model.retryableIDs.count))", systemImage: "arrow.clockwise")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
@@ -198,26 +206,21 @@ struct DownloadsScreenView: View {
             .padding(.top, 10)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(summary.animeTitle)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 4)
-                    Text("已完成 \(summary.completedCount) / \(summary.totalCount) 集")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
+                Text(summary.animeTitle)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                Text("已完成 \(summary.completedCount) / \(summary.totalCount) 集")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
                 ProgressView(value: summary.aggregateProgress, total: 1)
                     .progressViewStyle(.linear)
                     .accessibilityLabel("作品总下载进度")
             }
             .padding(.vertical, 2)
         }
-        .padding(14)
+        .padding(split ? 10 : 14)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
@@ -254,7 +257,7 @@ struct DownloadsScreenView: View {
             }
             DownloadControls(model: model, row: row)
         }
-        .padding(14)
+        .padding(split ? 10 : 14)
         .background(fill, in: RoundedRectangle(cornerRadius: radius))
         .overlay {
             if highlighted {
@@ -300,14 +303,12 @@ private struct DownloadHeading: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(job.animeTitle)
                 .font(.headline)
-                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Text(episode)
                 .font(.subheadline)
-                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) { source; route }
+                HStack(spacing: 6) { source; route }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 6) { source; route }
             }
             .font(.caption)
@@ -327,17 +328,15 @@ private struct DownloadHeading: View {
     private var source: some View {
         Text(job.sourceName)
             .fontWeight(.medium)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(.quaternary, in: Capsule())
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
     }
     private var route: some View {
         Label(job.routeName, systemImage: "captions.bubble")
             .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -349,38 +348,46 @@ private struct TransferProgress: View {
         let job = row.job
         let status = job.state.presentation
         let fraction = job.progress.isFinite ? min(1, max(0, job.progress)) : 0
-        let unknown = job.state == .downloading && fraction == 0 && (job.expectedBytes ?? 0) <= 0
+        let unknown = job.state == .resolving || (job.state == .downloading && fraction == 0 && (job.expectedBytes ?? 0) <= 0)
+        let title = Label(status.title, systemImage: status.symbol)
+            .foregroundStyle(status.tint)
+            .fontWeight(.medium)
         VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Label(status.title, systemImage: status.symbol)
-                    .foregroundStyle(status.tint)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 4)
-                if !unknown {
-                    Group {
-                        if job.assetType == .nativeHLS && job.state != .completed {
-                            Text("分段进度 \(fraction, format: .percent.precision(.fractionLength(0)))")
-                        } else {
-                            Text(fraction, format: .percent.precision(.fractionLength(0)))
-                        }
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+            if unknown || (fraction == 0 && job.state != .downloading) {
+                title
+            } else {
+                let value = fraction.formatted(.percent.precision(.fractionLength(0)))
+                let progress = Text(job.assetType == .nativeHLS && job.state != .completed ? "分段进度 \(value)" : value)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { title; Spacer(minLength: 4); progress }
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 4) { title; progress }
                 }
             }
             ProgressView(value: unknown ? nil : fraction, total: 1)
                 .progressViewStyle(.linear)
                 .accessibilityLabel("下载进度")
-            ViewThatFits(in: .horizontal) {
-                HStack { size; Spacer(minLength: 6); speed }
-                    .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 4) { size; speed }
+            if job.downloadedBytes > 0 || job.state == .downloading || job.state == .verifying {
+                ViewThatFits(in: .horizontal) {
+                    HStack { size; Spacer(minLength: 6); speed }
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 4) { size; speed }
+                }
+                .foregroundStyle(.secondary)
             }
-            .foregroundStyle(.secondary)
+            if job.state == .queued, let message = job.errorMessage {
+                Text(message).foregroundStyle(.secondary)
+            } else if job.state == .verifying {
+                Text("正在校验离线文件，入库后即可播放。").foregroundStyle(.secondary)
+            } else if job.state == .downloading && fraction == 1 {
+                Text("正在等待系统交付文件，尚未完成校验。").foregroundStyle(.secondary)
+            } else if job.state == .downloading && fraction == 0 && job.downloadedBytes == 0 {
+                Text(job.assetType == .nativeHLS ? "正在等待首个视频分段。" : "已开始请求，正在等待文件数据。")
+                    .foregroundStyle(.secondary)
+            }
         }
         .font(.footnote.monospacedDigit())
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var size: some View {
@@ -396,8 +403,7 @@ private struct TransferProgress: View {
                 Text("\(written) / \(total ?? "总量未知")")
             }
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var speed: some View {
@@ -409,8 +415,7 @@ private struct TransferProgress: View {
                     Text("速度待测")
                 }
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -425,7 +430,7 @@ private struct DownloadDiagnostics: View {
             } else {
                 Text(job.state.presentation.detail)
             }
-            if let error = job.errorMessage, !error.isEmpty {
+            if job.state != .queued, let error = job.errorMessage, !error.isEmpty {
                 Label("错误诊断", systemImage: "exclamationmark.triangle").fontWeight(.semibold)
                 Text(error).textSelection(.enabled)
             }
@@ -450,7 +455,11 @@ private struct DownloadControls: View {
         let job = row.job
         VStack(alignment: .leading, spacing: 8) {
             switch job.state {
+            case .queued where job.errorMessage == DownloadConfiguration.waitingForWiFi:
+                Button("前往设置", systemImage: "wifi") { router.selectTab(.settings) }
+                    .frame(minHeight: 44)
             case .waitingForVerification:
+                Text("完成验证后，返回这里点“继续”。").font(.footnote)
                 Button {
                     Task { await model.openVerification(for: job, router: router) }
                 } label: {
@@ -475,7 +484,9 @@ private struct DownloadControls: View {
                 Text("继续时可能需要重新下载。").font(.caption).foregroundStyle(.secondary)
             default: EmptyView()
             }
-            if job.state != .completed {
+            if model.pending.contains(row.id) {
+                ProgressView("正在处理…").controlSize(.small)
+            } else if job.state != .completed {
                 HStack {
                     if DownloadAction.pause.allows(job.state) {
                         command(.pause, "暂停", "pause.fill")
@@ -497,6 +508,7 @@ private struct DownloadControls: View {
             }
         }
         .font(.subheadline)
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(model.pending.contains(row.id))
         .confirmationDialog("取消这集的下载？", isPresented: $confirmCancel, titleVisibility: .visible) {
             Button("取消下载", role: .destructive) { Task { await model.perform(.cancel, jobID: job.id) } }

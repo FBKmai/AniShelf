@@ -10,7 +10,9 @@ struct AnimeDetailView: View {
 
     private let mode: Mode
     @Bindable var model: AnimeDetailViewModel
-    @Environment(\.duoLayoutMetrics) private var metrics
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var tileWidth: CGFloat = 126
+    @State private var shallowPane = false
     @Environment(\.openURL) private var openURL
     @State private var retryID = UUID()
     @State private var expanded = false
@@ -90,7 +92,8 @@ struct AnimeDetailView: View {
         fallbackCover: URL?,
         reference: SourceAnimeReference
     ) -> some View {
-        ScrollView {
+        let inlineDownload = shallowPane || typeSize.isAccessibilitySize
+        return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header(group: group, fallbackTitle: fallbackTitle, fallbackCover: fallbackCover)
                 if let group {
@@ -115,34 +118,39 @@ struct AnimeDetailView: View {
                     ProgressView("加载线路与剧集…").frame(maxWidth: .infinity).padding()
                 }
             }
-            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 16)
+            if inlineDownload { downloadActions }
         }
-        // The shell already excludes the asymmetric safe edges and real division rect.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let route = model.route, !route.isWebShareOnly, !route.episodes.isEmpty {
-                downloadBar
-            }
+            if !inlineDownload { downloadActions }
+        }
+        // Measure outside the inset so moving the toolbar cannot change the decision.
+        .onGeometryChange(for: Bool.self) { $0.size.height < 360 } action: { shallowPane = $0 }
+    }
+
+    @ViewBuilder private var downloadActions: some View {
+        if let route = model.route, !route.isWebShareOnly, !route.episodes.isEmpty {
+            downloadBar
         }
     }
 
     private func header(group: AggregatedAnimeGroup?, fallbackTitle: String, fallbackCover: URL?) -> some View {
         let detail = model.detail
         let match = group != nil ? model.search.selectedMatch : nil
-        let split = ShellPanes(metrics).secondary != nil
-        let coverWidth: CGFloat = split ? 96 : 86
+        let title = detail?.title ?? match?.title ?? fallbackTitle
         let isFollowed = model.isInWatchlist
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                AnimePoster(url: detail?.coverURL ?? match?.coverURL ?? fallbackCover, width: coverWidth)
+            DetailPosterHeader(poster: AnimePoster(url: detail?.coverURL ?? match?.coverURL ?? fallbackCover, title: title)) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(detail?.title ?? match?.title ?? fallbackTitle)
+                    Text(title)
                         .font(.title3.bold())
                         .fixedSize(horizontal: false, vertical: true)
                     if let year = detail?.year ?? group?.year {
                         Text(String(year)).font(.subheadline).foregroundStyle(.secondary)
                     }
                     if let remarks = match?.remarks {
-                        Text(remarks).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                        Text(remarks).font(.callout).foregroundStyle(.secondary)
                     }
                     if let season = detail?.seasonNumber ?? group?.seasonNumber {
                         Text("第 \(season) 季").font(.caption.bold()).foregroundStyle(Color.accentColor)
@@ -150,7 +158,7 @@ struct AnimeDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(spacing: 10) {
+            DetailActions {
                 if let primary = model.primaryPlayAction {
                     let offline = model.hasLocalCopy(primary.episode)
                     let web = model.isWebOnly(primary.episode)
@@ -163,9 +171,8 @@ struct AnimeDetailView: View {
                             } else {
                                 Image(systemName: web && !offline ? "globe" : "play.fill")
                             }
-                            Text(primary.title)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                            Text(web && !offline ? "网页观看 · \(primary.episode.title)" : primary.title)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 34)
@@ -178,7 +185,7 @@ struct AnimeDetailView: View {
                 } label: {
                     Label(isFollowed ? "已追番" : "追番", systemImage: isFollowed ? "heart.fill" : "heart")
                         .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(minHeight: 34)
                 }
                 .buttonStyle(.bordered)
@@ -195,35 +202,33 @@ struct AnimeDetailView: View {
     private func sourcePicker(_ group: AggregatedAnimeGroup, reference: SourceAnimeReference) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("来源").font(.headline)
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(group.matches) { item in
-                        let id = item.reference.sourceID
-                        let repeated = group.matches.filter { $0.reference.sourceID == id }.count > 1
-                        let name = model.search.sourceName(id)
-                        choice(repeated ? "\(name) · \(item.title)" : name, active: reference.id == item.id) {
-                            model.selectSource(item)
-                        }
+            FlowLayout(spacing: 8) {
+                ForEach(group.matches) { item in
+                    let id = item.reference.sourceID
+                    let repeated = group.matches.filter { $0.reference.sourceID == id }.count > 1
+                    let name = model.search.sourceName(id)
+                    choice(repeated ? "\(name) · \(item.title)" : name, active: reference.id == item.id) {
+                        model.selectSource(item)
                     }
                 }
             }
-            .scrollIndicators(.hidden)
         }
     }
 
     private func routePicker(_ routes: [AnimeRoute]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("播放线路").font(.headline)
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(routes) { route in
-                        choice(routeTitle(route), active: model.route?.id == route.id) {
-                            model.selectRoute(route)
-                        }
+            FlowLayout(spacing: 8) {
+                ForEach(routes) { route in
+                    let label = RouteDisplay.quantum(sourceID: model.detail?.reference.sourceID,
+                                                     name: route.name, webOnly: route.isWebShareOnly)
+                    let original = [route.name, route.subtitleTag].compactMap { $0 }.joined(separator: " · ")
+                    choice(label ?? routeTitle(route), subtitle: label == nil ? nil : original,
+                           active: model.route?.id == route.id) {
+                        model.selectRoute(route)
                     }
                 }
             }
-            .scrollIndicators(.hidden)
         }
     }
 
@@ -233,24 +238,33 @@ struct AnimeDetailView: View {
         if route.isWebShareOnly {
             parts.append("仅网页观看")
         } else if let first = route.episodes.first, first.isDirectMedia,
-                  MacCMSRouteClassifier.classify(first.rawURL) == .hls {
+                  MacCMSRouteClassifier.classify(first.rawURL) == .hls, !parts.contains("HLS 直链") {
             parts.append("HLS 直链")
         }
         return parts.joined(separator: " · ")
     }
 
-    private func choice(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    private func choice(_ title: String, subtitle: String? = nil, active: Bool,
+                        action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if active { Image(systemName: "checkmark") }
-                Text(title).lineLimit(1)
+                if subtitle != nil || active {
+                    Image(systemName: "checkmark").opacity(active ? 1 : 0).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                    if let subtitle { Text(subtitle).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(active ? Color.accentColor : Color.primary)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .frame(minHeight: 40)
-            .background(active ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.09), in: Capsule())
+            .frame(minHeight: 44)
+            .background(active ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.09),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -269,7 +283,7 @@ struct AnimeDetailView: View {
                     } label: {
                         Label(model.episodeSortAscending ? "正序" : "倒序", systemImage: "arrow.up.arrow.down")
                             .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -311,7 +325,8 @@ struct AnimeDetailView: View {
                     Label("\(error) 重试", systemImage: "arrow.clockwise").font(.caption)
                 }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: DuoLayoutPolicy.gridSpacing)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: min(210, max(120, tileWidth))),
+                                        spacing: DuoLayoutPolicy.gridSpacing, alignment: .top)],
                       spacing: DuoLayoutPolicy.gridSpacing) {
                 ForEach(model.visibleEpisodes) { episode in
                     episodeTile(episode, isLastWatched: episode.id == lastWatchedID)
@@ -334,7 +349,7 @@ struct AnimeDetailView: View {
                     HStack(spacing: 4) {
                         Text(episode.title)
                             .font(.subheadline.bold())
-                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                         if downloadable {
@@ -342,27 +357,23 @@ struct AnimeDetailView: View {
                                 .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                         }
                     }
-                    .frame(minHeight: 40).contentShape(Rectangle())
+                    .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .disabled(!downloadable || model.submitting)
 
-                HStack(spacing: 4) {
+                FlowLayout(spacing: 4) {
                     Text(model.status(episode))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
                         .foregroundStyle(offline ? Color.green : Color.secondary)
                     if isLastWatched {
                         Text("上次看到")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
-                            .lineLimit(1)
                     } else if progress?.isCompleted == true {
                         Text("已看")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
                     }
                 }
                 .font(.caption)
@@ -374,16 +385,15 @@ struct AnimeDetailView: View {
                         } else {
                             Label(offline ? "本地" : (web ? "网页" : "播放"),
                                   systemImage: web && !offline ? "globe" : "play.fill")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .frame(minHeight: 40)
+                    .frame(minHeight: 44)
                     .disabled(model.playingID != nil || (!offline && !model.canPreview(episode)))
                     Spacer(minLength: 0)
                     if downloadable {
                         Button { model.download(episode) } label: {
-                            Image(systemName: "arrow.down.circle").font(.title3).frame(width: 40, height: 40)
+                            Image(systemName: "arrow.down.circle").font(.title3).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel("下载\(episode.title)")
                         .disabled(model.submitting)
@@ -424,17 +434,15 @@ struct AnimeDetailView: View {
         let selection = Button(count == total && total > 0 ? "取消全选" : "全选") {
             model.selectAll(count != total)
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(total == 0 || model.submitting)
-        .frame(minHeight: 40)
+        .frame(minHeight: 44)
         let submit = Button {
             model.download()
         } label: {
             Text(model.submitting ? "正在提交…" : "批量下载所选（\(count) 集）")
                 .font(.subheadline.bold())
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 32)
         }
         .buttonStyle(.borderedProminent)
@@ -452,5 +460,47 @@ struct AnimeDetailView: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal).padding(.vertical, 8)
         .background(.regularMaterial)
+    }
+}
+
+/// UI labels only; route names, IDs and playback decisions remain in the source/model.
+enum RouteDisplay {
+    static func quantum(sourceID: String?, name: String, webOnly: Bool = false) -> String? {
+        guard sourceID == "lzizy" else { return nil }
+        switch name.lowercased() {
+        case "liangzi": return "量子 · 仅网页观看"
+        case "lzm3u8": return webOnly ? "量子 · 仅网页观看" : "量子 · 直接播放"
+        default: return nil
+        }
+    }
+}
+
+@MainActor
+struct DetailPosterHeader<Info: View>: View {
+    let poster: AnimePoster
+    @ViewBuilder let info: @MainActor () -> Info
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
+            poster.containerRelativeFrame(.horizontal) { width, _ in min(104, max(60, width * 0.24)) }
+            info().fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+@MainActor
+struct DetailActions<Content: View>: View {
+    @ViewBuilder let content: @MainActor () -> Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { content() }
+            VStack(alignment: .leading, spacing: 8) { content() }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

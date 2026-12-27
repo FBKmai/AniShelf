@@ -11,6 +11,7 @@ struct AccountEditorView: View {
     @State private var challenge: ChallengeRequest?
     @Environment(\.scenePhase) private var phase
 
+    private var publicCatalog: Bool { account.sourceID == LziSource.defaultDescriptor.id }
     private var hasProfile: Bool { account.authMethod == .macCMSForm || account.authMethod == .jsonToken }
     private var canSubmit: Bool {
         !draft.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -31,7 +32,7 @@ struct AccountEditorView: View {
                         .textSelection(.enabled)
                         .environment(\.layoutDirection, .leftToRight)
                 }
-                adaptiveDetailRow("会话状态", value: account.sessionStatus.accountTitle)
+                adaptiveDetailRow("会话状态", value: publicCatalog ? "公开访问 · 无需登录" : account.sessionStatus.accountTitle)
                 if let date = account.lastVerifiedAt {
                     adaptiveDetailRow("上次验证", value: date.formatted())
                 }
@@ -45,15 +46,17 @@ struct AccountEditorView: View {
                     Button("刷新会话", systemImage: "arrow.clockwise") { run(.refresh) }
                         .disabled(!account.savePasswordEnabled)
                 }
-                Button("使用内置网页登录", systemImage: "safari") {
-                    Task { await model.openWeb(account) }
+                if !publicCatalog {
+                    Button("使用内置网页登录", systemImage: "safari") {
+                        Task { await model.openWeb(account) }
+                    }
                 }
                 if model.busyID == account.id { ProgressView("正在处理…") }
                 if let message = model.feedback[account.id] {
                     Text(message).font(.callout).foregroundStyle(.secondary)
                 }
             } footer: {
-                Text(hasProfile ? "输入新密码时仅测试，不保存。留空时使用已保存的密码重新登录。刷新使用已保存的账户。" :
+                Text(publicCatalog ? "量子不再使用旧版网页会话。可在下方清理本机保存的数据。" : hasProfile ? "输入新密码时仅测试，不保存。留空时使用已保存的密码重新登录。刷新使用已保存的账户。" :
                     "本站未配置可信的密码登录接口，仅支持用户主动打开网页。")
             }
             Section {

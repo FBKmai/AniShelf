@@ -4,6 +4,7 @@ import SwiftUI
 struct WatchHistoryView: View {
     let model: LibraryViewModel
     @Environment(SceneRouter.self) private var router
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var confirmClear = false
     @State private var playbackError = false
@@ -170,39 +171,37 @@ struct WatchHistoryView: View {
     }
 
     private func historyRow(_ entry: Entry) -> some View {
-        Button {
-            resume(entry)
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                thumbnail(entry)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+        return layout {
+            thumbnail(entry).frame(width: 52)
+            Button { resume(entry) } label: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(entry.title)
-                        .font(.headline)
-                        .lineLimit(1)
+                    Text(entry.title).font(.headline)
                     Text("\(entry.episodeTitle) · \(progressText(entry))")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
+                    FlowLayout(spacing: 6) {
                         Text(entry.sourceLabel)
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(.quaternary, in: Capsule())
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                         Text(entry.watchedAt, format: .dateTime.month().day().hour().minute())
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
                     }
                     ProgressView(value: entry.fraction)
                         .accessibilityLabel("本集观看进度")
                 }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 4)
         .disabled(model.isBusy)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if case .online(let stream, _, _) = entry {
@@ -231,10 +230,11 @@ struct WatchHistoryView: View {
     private func thumbnail(_ entry: Entry) -> some View {
         switch entry {
         case .offline(let work, _):
-            LibraryCover(work: work, covers: model.covers)
-                .frame(width: 56)
+            AnimePoster(url: work.coverRemoteURL, title: entry.title, work: work, covers: model.covers) {
+                resume(entry)
+            }
         case .online(_, let coverURL, _):
-            AnimePoster(url: coverURL, width: 56)
+            AnimePoster(url: coverURL, title: entry.title, covers: model.covers) { resume(entry) }
         }
     }
 

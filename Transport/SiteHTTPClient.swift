@@ -6,7 +6,11 @@ actor SiteHTTPClient: SiteHTTPClientProtocol {
     private let retry = RetryPolicy()
     private let protocolClasses: [URLProtocol.Type]
     private let sleep: @Sendable (TimeInterval) async throws -> Void
-    private var sessions: [SessionScope?: URLSession] = [:]
+    private struct SessionKey: Hashable {
+        let scope: SessionScope?
+        let direct: Bool
+    }
+    private var sessions: [SessionKey: URLSession] = [:]
 
     init(protocolClasses: [URLProtocol.Type] = [],
          sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
@@ -23,7 +27,7 @@ actor SiteHTTPClient: SiteHTTPClientProtocol {
     func send(_ request: URLRequest, policy: RequestPolicy) async throws -> HTTPResponseDTO {
         let validator = HostValidator(allowedHosts: policy.allowedHosts)
         let original = try prepare(request, policy: policy, validator: validator)
-        let session = session(for: policy.cookieScope)
+        let session = session(for: SessionKey(scope: policy.cookieScope, direct: policy.prefersDirect))
         let source = policy.cookieScope?.sourceID ?? "HTTP"
         var retries = 0
         while true {
@@ -32,7 +36,14 @@ actor SiteHTTPClient: SiteHTTPClientProtocol {
             let outgoing = delegate.preparingCookies(for: original, in: session)
             let delay: TimeInterval
             do {
-                let (data, response) = try await session.data(for: outgoing, delegate: delegate)
+                let (data, response): (Data, URLResponse)
+                let sample = outgoing.value(forHTTPHeaderField: "Range") == "bytes=0-31"
+                if let limit = sample ? 32 : policy.maximumResponseBytes, limit > 0 {
+                    let bounded = BoundedResponse(delegate: delegate, limit: limit, sample: sample)
+                    (data, response) = try await bounded.load(outgoing, in: session)
+                } else {
+                    (data, response) = try await session.data(for: outgoing, delegate: delegate)
+                }
                 try Task.checkCancellation()
                 guard !delegate.rejected else { throw AppError.ruleRejected(reason: "Unsafe redirect") }
                 guard let http = response as? HTTPURLResponse else {
@@ -72,17 +83,18 @@ actor SiteHTTPClient: SiteHTTPClientProtocol {
         }
     }
 
-    private func session(for scope: SessionScope?) -> URLSession {
-        if let existing = sessions[scope] { return existing }
+    private func session(for key: SessionKey) -> URLSession {
+        if let existing = sessions[key] { return existing }
         // Each new ephemeral configuration has its own in-memory HTTPCookieStorage.
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
         configuration.httpShouldSetCookies = false
-        if scope == nil { configuration.httpCookieStorage = nil }
+        if key.scope == nil { configuration.httpCookieStorage = nil }
+        if key.direct { configuration.preferDirectConnection() }
         if !protocolClasses.isEmpty { configuration.protocolClasses = protocolClasses }
         let session = URLSession(configuration: configuration)
-        sessions[scope] = session
+        sessions[key] = session
         return session
     }
 

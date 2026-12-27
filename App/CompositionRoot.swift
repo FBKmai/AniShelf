@@ -23,7 +23,7 @@ final class CompositionRoot {
     let matcher = AnimeMatcher()
     let sources: SourceRegistry
     let resolver: MediaResolver
-    let hls = NativeHLSDownloadEngine()
+    let hls = RoutedHLSDownloads()
     let files: DirectFileDownloadEngine
     let downloads: DownloadCoordinator
     let assets: OfflineAssetStore

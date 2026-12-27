@@ -130,4 +130,104 @@ final class DuoLayoutPolicyTests: XCTestCase {
         let outside = CGRect(x: 900, y: 0, width: 10, height: 700)
         XCTAssertEqual(DuoDivisionReader.region(for: outside, in: CGSize(width: 700, height: 700)), .inactive)
     }
+
+    func testFlatSplitRequiresBothColumnBudgetsAndEnoughLocalHeight() throws {
+        for regular in [true, false] {
+            for (width, height) in [(687, 800), (820, 359), (760, 0)] {
+                let metrics = DuoLayoutPolicy.resolve(
+                    size: CGSize(width: width, height: height), isRegularWidth: regular, division: .inactive
+                )
+                XCTAssertEqual(metrics.mode, .compactSingleColumn)
+                XCTAssertNil(metrics.secondaryFrame)
+                XCTAssertEqual(metrics.primaryFrame.size, metrics.containerSize)
+            }
+            let split = DuoLayoutPolicy.resolve(
+                size: CGSize(width: 688, height: 360), isRegularWidth: regular, division: .inactive
+            )
+            XCTAssertEqual(split.mode, .regularSplit)
+            XCTAssertEqual(split.primaryFrame, CGRect(x: 0, y: 0, width: 336, height: 360))
+            XCTAssertEqual(try XCTUnwrap(split.secondaryFrame), CGRect(x: 352, y: 0, width: 336, height: 360))
+        }
+    }
+
+    func testWideSidebarStopsGrowingAndDetailGetsTheRemainderInRTL() throws {
+        let metrics = DuoLayoutPolicy.resolve(
+            size: CGSize(width: 1080, height: 680), isRegularWidth: true, division: .inactive,
+            safeAreaInsets: EdgeInsets(top: 20, leading: 24, bottom: 10, trailing: 16),
+            layoutDirection: .rightToLeft
+        )
+        XCTAssertEqual(metrics.primaryFrame, CGRect(x: 636, y: 20, width: 420, height: 650))
+        XCTAssertEqual(try XCTUnwrap(metrics.secondaryFrame), CGRect(x: 16, y: 20, width: 604, height: 650))
+        XCTAssertEqual(ShellPanes(metrics).sheet, CGRect(x: 16, y: 20, width: 1040, height: 650))
+        XCTAssertEqual(metrics.insets(for: metrics.primaryFrame, layoutDirection: .rightToLeft),
+                       EdgeInsets(top: 20, leading: 24, bottom: 10, trailing: 636))
+    }
+
+    func testOverlappingSafeAreaAndHardwareAreCountedOnceBeforeChoosingColumns() {
+        let size = CGSize(width: 740, height: 680)
+        let occlusions = [CGRect(x: 0, y: 0, width: 40, height: 140),
+                          CGRect(x: 260, y: 0, width: 120, height: 32)]
+        let cutout = DuoDivisionReader.occlusionInsets(for: occlusions, in: size, layoutDirection: .rightToLeft)
+        XCTAssertEqual(cutout, EdgeInsets(top: 32, leading: 0, bottom: 0, trailing: 40))
+        let metrics = DuoLayoutPolicy.resolve(
+            size: size, isRegularWidth: true, division: .inactive,
+            safeAreaInsets: EdgeInsets(top: 42, leading: 20, bottom: 12, trailing: 24),
+            layoutDirection: .rightToLeft, occlusionInsets: cutout
+        )
+        XCTAssertEqual(metrics.mode, .compactSingleColumn)
+        XCTAssertEqual(metrics.primaryFrame, CGRect(x: 40, y: 42, width: 680, height: 626))
+        XCTAssertEqual(metrics.insets(for: metrics.primaryFrame, layoutDirection: .rightToLeft), metrics.safeAreaInsets)
+    }
+
+    func testUnusableFoldSideKeepsStackAndSheetOnLargerPhysicalSide() {
+        let size = CGSize(width: 760, height: 800)
+        let cases = [
+            (CGRect(x: 0, y: 0, width: 18, height: 800), CGRect(x: 18, y: 0, width: 742, height: 800)),
+            (CGRect(x: 270, y: 0, width: 20, height: 800), CGRect(x: 290, y: 0, width: 470, height: 800)),
+            (CGRect(x: 500, y: 0, width: 16, height: 800), CGRect(x: 0, y: 0, width: 500, height: 800)),
+            (CGRect(x: 0, y: 192, width: 760, height: 18), CGRect(x: 0, y: 210, width: 760, height: 590)),
+            (CGRect(x: 0, y: 610, width: 760, height: 16), CGRect(x: 0, y: 0, width: 760, height: 610))
+        ]
+        for (crease, expected) in cases {
+            for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+                let metrics = DuoLayoutPolicy.resolve(
+                    size: size, isRegularWidth: true, division: DuoDivisionReader.region(for: crease, in: size),
+                    layoutDirection: direction
+                )
+                XCTAssertTrue(metrics.division.isActive)
+                XCTAssertEqual(metrics.mode, .compactSingleColumn)
+                XCTAssertNil(metrics.secondaryFrame)
+                XCTAssertEqual(metrics.primaryFrame, expected)
+                XCTAssertEqual(ShellPanes(metrics).sheet, expected)
+                XCTAssertTrue(metrics.primaryFrame.intersection(crease).isEmpty)
+                XCTAssertEqual(metrics.preferredGridColumns, DuoLayoutPolicy.grid(for: expected.width).columns)
+            }
+        }
+    }
+
+    func testCreaseOutsideSafeContentCannotOverrideFlatNavigation() {
+        let size = CGSize(width: 760, height: 800)
+        let crease = CGRect(x: 0, y: 0, width: 760, height: 22)
+        let metrics = DuoLayoutPolicy.resolve(
+            size: size, isRegularWidth: true, division: DuoDivisionReader.region(for: crease, in: size),
+            safeAreaInsets: EdgeInsets(top: 30, leading: 0, bottom: 0, trailing: 0)
+        )
+        XCTAssertEqual(metrics.division, .inactive)
+        XCTAssertEqual(metrics.mode, .regularSplit)
+        XCTAssertEqual(ShellPanes(metrics).sheet, CGRect(x: 0, y: 30, width: 760, height: 770))
+    }
+
+    func testGridNeverExceedsActualContentWidthIncludingTinyProposals() {
+        for width in stride(from: CGFloat.zero, through: 1200, by: 0.5) {
+            let grid = DuoLayoutPolicy.grid(for: width)
+            let used = CGFloat(grid.columns) * grid.columnWidth + CGFloat(grid.columns - 1) * DuoLayoutPolicy.gridSpacing
+            XCTAssertGreaterThanOrEqual(grid.columns, 1)
+            XCTAssertLessThanOrEqual(used, width + 0.0001)
+            XCTAssertLessThanOrEqual(grid.columnWidth, 200)
+            XCTAssertGreaterThanOrEqual(grid.columnWidth, min(135, width))
+        }
+        for invalid in [CGFloat.nan, .infinity, -1] {
+            XCTAssertEqual(DuoLayoutPolicy.grid(for: invalid).columnWidth, 0)
+        }
+    }
 }

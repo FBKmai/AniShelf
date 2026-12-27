@@ -29,6 +29,9 @@ struct RequestPolicy: Sendable, Hashable, Codable, Identifiable {
     let userAgent: String?
     let cookieScope: SessionScope?
     let timeoutSeconds: TimeInterval
+    /// Explicit transport preference, never inferred from a missing login scope.
+    var prefersDirect: Bool = false
+    var maximumResponseBytes: Int? = nil
     var id: Self { self }
 }
 

@@ -17,7 +17,6 @@ private struct LibraryWorkContent: View {
     let workID: UUID
     let model: LibraryViewModel
     @Environment(SceneRouter.self) private var router
-    @Environment(\.duoLayoutMetrics) private var metrics
     @Environment(\.scenePhase) private var phase
     @State private var episodes: [LibraryEpisodeDTO]?
     @State private var episodeError = false
@@ -124,12 +123,10 @@ private struct LibraryWorkContent: View {
     }
 
     private func header(_ work: LibraryWorkDTO) -> some View {
-        let split = ShellPanes(metrics).secondary != nil
         let isFollowed = model.isInWatchlist(work: work)
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                LibraryCover(work: work, covers: model.covers)
-                    .frame(width: split ? 100 : 88)
+            DetailPosterHeader(poster: AnimePoster(url: work.coverRemoteURL, title: work.title,
+                                                   work: work, covers: model.covers)) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(work.title).font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text("已下载 \(work.downloadedEpisodeCount) 集")
@@ -137,13 +134,12 @@ private struct LibraryWorkContent: View {
                     if !work.sourceIDs.isEmpty {
                         Text(work.sourceIDs.joined(separator: " · "))
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
                     }
                 }
                 .font(.subheadline)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(spacing: 10) {
+            DetailActions {
                 if let target = primaryPlayEpisode {
                     let hasProgress = target.progress != nil && target.progress?.isCompleted != true
                     Button {
@@ -156,8 +152,7 @@ private struct LibraryWorkContent: View {
                             hasProgress ? "继续观看 · \(target.playerTitle)" : "立即播放 · \(target.playerTitle)",
                             systemImage: "play.fill"
                         )
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, minHeight: 34)
                     }
                     .buttonStyle(.borderedProminent)
@@ -167,7 +162,7 @@ private struct LibraryWorkContent: View {
                     Task { await model.toggleFavorite(for: work, firstEpisode: episodes?.first) }
                 } label: {
                     Label(isFollowed ? "已追番" : "追番", systemImage: isFollowed ? "heart.fill" : "heart")
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(minHeight: 34)
                 }
                 .buttonStyle(.bordered)
@@ -214,25 +209,14 @@ private struct LibraryWorkContent: View {
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(episode.title).font(.headline)
-                    Text("\(episode.sourceID) · \(episode.routeName)")
+                    Text(episode.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    let label = RouteDisplay.quantum(sourceID: episode.sourceID, name: episode.routeName)
+                    Text("\(label ?? episode.sourceID) · \(episode.routeName)")
                         .font(.caption).foregroundStyle(.secondary)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            downloadStatus(episode).lineLimit(1)
-                            if let asset = episode.asset, !asset.isMissing {
-                                Text(StorageManager.formattedBytes(asset.sizeBytes))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                            }
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            downloadStatus(episode).lineLimit(1)
-                            if let asset = episode.asset, !asset.isMissing {
-                                Text(StorageManager.formattedBytes(asset.sizeBytes))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                            }
+                    FlowLayout(spacing: 6) {
+                        downloadStatus(episode)
+                        if let asset = episode.asset, !asset.isMissing {
+                            Text(StorageManager.formattedBytes(asset.sizeBytes)).monospacedDigit()
                         }
                     }
                     .font(.caption).foregroundStyle(.secondary)
@@ -247,7 +231,9 @@ private struct LibraryWorkContent: View {
                         .font(.caption)
                     }
                 }
-                Spacer(minLength: 0)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if model.startingEpisodeID == episode.id {
                     ProgressView()
                 } else if episode.playableAsset != nil {

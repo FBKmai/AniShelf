@@ -50,6 +50,15 @@ struct DuoLayoutMetrics: Sendable, Equatable {
         DuoDivisionReader.occlusionInsets(for: occlusions, in: containerSize)
     }
 
+    /// Convert a physical pane to padding for a directional SwiftUI container.
+    func insets(for rect: CGRect, layoutDirection: LayoutDirection) -> EdgeInsets {
+        let left = max(0, rect.minX)
+        let right = max(0, containerSize.width - rect.maxX)
+        let rtl = layoutDirection == .rightToLeft
+        return EdgeInsets(top: max(0, rect.minY), leading: rtl ? right : left,
+                          bottom: max(0, containerSize.height - rect.maxY), trailing: rtl ? left : right)
+    }
+
     func withEnvironment(occlusions: [CGRect], windowSafeAreaInsets: EdgeInsets) -> Self {
         Self(
             containerSize: containerSize,
@@ -85,67 +94,83 @@ enum DuoLayoutPolicy {
     private static let maximumPosterWidth: CGFloat = 200
     private static let paneSpacing: CGFloat = 16
 
+    // Flat panes need room for navigation, page margins and controls, not just posters.
+    static let minimumColumnWidth: CGFloat = 336
+    private static let maximumSidebarWidth: CGFloat = 420
+    private static let minimumSplitHeight: CGFloat = 360
+    // Real folds permit tighter layouts, but never put a stack in a sliver.
+    private static let minimumFoldPane = CGSize(width: 280, height: 220)
+
     static func resolve(
         size: CGSize, isRegularWidth: Bool, division: ActiveDivisionRegion,
-        safeAreaInsets: EdgeInsets = EdgeInsets(), layoutDirection: LayoutDirection = .leftToRight
+        safeAreaInsets: EdgeInsets = EdgeInsets(), layoutDirection: LayoutDirection = .leftToRight,
+        occlusionInsets: EdgeInsets = EdgeInsets()
     ) -> DuoLayoutMetrics {
         let size = CGSize(width: length(size.width), height: length(size.height))
-        let leading = min(length(safeAreaInsets.leading), size.width)
-        let trailing = min(length(safeAreaInsets.trailing), size.width - leading)
-        let top = min(length(safeAreaInsets.top), size.height)
-        let bottom = min(length(safeAreaInsets.bottom), size.height - top)
+        // Both describe overlap with this reader, not consecutive margins.
+        let leading = min(max(length(safeAreaInsets.leading), length(occlusionInsets.leading)), size.width)
+        let trailing = min(max(length(safeAreaInsets.trailing), length(occlusionInsets.trailing)), size.width - leading)
+        let top = min(max(length(safeAreaInsets.top), length(occlusionInsets.top)), size.height)
+        let bottom = min(max(length(safeAreaInsets.bottom), length(occlusionInsets.bottom)), size.height - top)
         let rtl = layoutDirection == .rightToLeft
         let safe = CGRect(x: rtl ? trailing : leading, y: top,
                           width: size.width - leading - trailing, height: size.height - top - bottom)
-        let division = division.clipped(to: size)
+        var division = division.clipped(to: size)
         let crease = safe.intersection(division.rect)
-        let mode: DuoLayoutMode
+        if crease.isEmpty { division = .inactive }
+        var mode: DuoLayoutMode = .compactSingleColumn
         var primary = safe
         var secondary: CGRect?
 
-        // Size class is a hint. Even a regular window needs two usable panes;
-        // a wide window without a reservation can still support a split.
-        let twoPosters = 2 * minimumPosterWidth + gridSpacing
-        let minimumPane = twoPosters + (isRegularWidth ? 0 : 2 * paneSpacing)
-        if division.isActive && !crease.isEmpty {
-            if division.axis == .horizontal {
-                mode = .halfFoldedHorizontalSplit
-                primary.size.height = crease.minY - safe.minY
-                secondary = CGRect(x: safe.minX, y: crease.maxY,
-                                   width: safe.width, height: safe.maxY - crease.maxY)
+        if division.isActive {
+            let horizontal = division.axis == .horizontal
+            let first: CGRect
+            let second: CGRect
+            if horizontal {
+                first = CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: crease.minY - safe.minY)
+                second = CGRect(x: safe.minX, y: crease.maxY, width: safe.width, height: safe.maxY - crease.maxY)
             } else {
-                mode = .halfFoldedVerticalSplit
-                primary.size.width = crease.minX - safe.minX
-                secondary = CGRect(x: crease.maxX, y: safe.minY,
-                                   width: safe.maxX - crease.maxX, height: safe.height)
+                first = CGRect(x: safe.minX, y: safe.minY, width: crease.minX - safe.minX, height: safe.height)
+                second = CGRect(x: crease.maxX, y: safe.minY, width: safe.maxX - crease.maxX, height: safe.height)
             }
-        } else if safe.height > 0 && safe.width >= 2 * minimumPane + paneSpacing {
+            if min(first.width, second.width) >= minimumFoldPane.width,
+               min(first.height, second.height) >= minimumFoldPane.height {
+                mode = horizontal ? .halfFoldedHorizontalSplit : .halfFoldedVerticalSplit
+                primary = rtl && !horizontal ? second : first
+                secondary = rtl && !horizontal ? first : second
+            } else {
+                // Keep the physical reservation, but navigate on the larger side only.
+                primary = first.width * first.height >= second.width * second.height ? first : second
+            }
+        } else if safe.height >= minimumSplitHeight && safe.width >= 2 * minimumColumnWidth + paneSpacing {
             mode = .regularSplit
-            primary.size.width = (safe.width - paneSpacing) / 2
-            secondary = primary.offsetBy(dx: primary.width + paneSpacing, dy: 0)
-        } else {
-            mode = .compactSingleColumn
-        }
-        if rtl, mode != .halfFoldedHorizontalSplit, let right = secondary {
-            secondary = primary
-            primary = right
+            let width = min(maximumSidebarWidth, (safe.width - paneSpacing) / 2)
+            let edge: CGRectEdge = rtl ? .maxXEdge : .minXEdge
+            let split = safe.divided(atDistance: width, from: edge)
+            primary = split.slice
+            secondary = split.remainder.divided(atDistance: paneSpacing, from: edge).remainder
         }
 
-        // Size the grid for its pane, not for the entire window. Leave surplus
-        // space rather than stretching a poster past its maximum width.
-        let capacity = ((primary.width + gridSpacing) / (minimumPosterWidth + gridSpacing)).rounded(.down)
-        let columns = max(1, Int(exactly: capacity) ?? 1)
-        let columnWidth = (primary.width + gridSpacing) / CGFloat(columns) - gridSpacing
+        let grid = Self.grid(for: primary.width)
+        let twoPosters = 2 * minimumPosterWidth + gridSpacing
         let inspectorFits = mode == .regularSplit && safe.width >= 3 * twoPosters + 2 * paneSpacing
             && safe.width / safe.height >= 1.25
         return DuoLayoutMetrics(
             containerSize: size,
             safeAreaInsets: EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing),
             horizontalSizeClass: isRegularWidth, division: division, mode: mode,
-            preferredGridColumns: columns,
-            preferredGridColumnWidth: min(maximumPosterWidth, max(minimumPosterWidth, columnWidth)),
+            preferredGridColumns: grid.columns, preferredGridColumnWidth: grid.columnWidth,
             prefersInspector: inspectorFits, primaryFrame: primary, secondaryFrame: secondary
         )
+    }
+
+    /// Content pages should pass their actual local width after margins and navigation chrome.
+    static func grid(for availableWidth: CGFloat) -> (columns: Int, columnWidth: CGFloat) {
+        let width = length(availableWidth)
+        let capacity = ((width + gridSpacing) / (minimumPosterWidth + gridSpacing)).rounded(.down)
+        let columns = max(1, Int(exactly: capacity) ?? 1)
+        let columnWidth = (width - CGFloat(columns - 1) * gridSpacing) / CGFloat(columns)
+        return (columns, min(maximumPosterWidth, columnWidth))
     }
 
     private static func length(_ value: CGFloat) -> CGFloat {

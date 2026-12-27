@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 struct SourceManagementView: View {
@@ -72,6 +73,20 @@ struct SourceManagementView: View {
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .environment(\.layoutDirection, .leftToRight)
+        if rule.id == LziSource.defaultDescriptor.id {
+            Label("公开访问 · 优先直连", systemImage: "network")
+                .font(.subheadline.weight(.medium))
+            Text("搜索、封面、播放和下载无需登录。若 VPN 接管了全部流量，请在 VPN 中把量子域名设为直连。外部网页由浏览器处理。")
+                .font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if rule.baseURL == LziSource.defaultDescriptor.baseURL.absoluteString {
+                let domains = LziSource.directHosts.sorted().joined(separator: "\n")
+                DisclosureGroup("直连域名（\(LziSource.directHosts.count)）") {
+                    Text(verbatim: domains).font(.caption.monospaced()).textSelection(.enabled)
+                    Button("复制域名列表", systemImage: "doc.on.doc") { UIPasteboard.general.string = domains }
+                }
+            }
+        }
         if pending {
             Button("未完成安全清理，点此重试", systemImage: "lock.trianglebadge.exclamationmark") { cleanup = rule }
         } else {
