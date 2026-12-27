@@ -3,8 +3,14 @@ import XCTest
 @testable import AniShelf
 
 final class AGEAndTemplateSourceTests: XCTestCase {
-    private var mirror: SourceDescriptor {
+    private var enabled: SourceDescriptor {
         var descriptor = AGESource.defaultDescriptor
+        descriptor.isEnabled = true
+        return descriptor
+    }
+
+    private var mirror: SourceDescriptor {
+        var descriptor = enabled
         descriptor.baseURL = URL(string: "https://mirror.example.org")!
         descriptor.allowedHosts = ["mirror.example.org", "images.example.org"]
         return descriptor
@@ -55,7 +61,8 @@ final class AGEAndTemplateSourceTests: XCTestCase {
         <div class="tab-content">
           <div class="tab-pane" id="dub"><ul><li><a href="/watch/42/1">第01集</a></li>
             <li><a href="javascript:void(0)">忽略</a></li><li><a href="https://other.example.org/a">广告</a></li></ul></div>
-          <div class="tab-pane" id="sub"><ul><li><a href="/movie/1.m3u8?q=1">01</a></li>
+          <div class="tab-pane" id="sub"><ul><li><a href="/play/42/2/1">01</a></li>
+            <li><a href="/play/42/2/2">EP02</a></li><li><a href="/movie/1.m3u8?q=1">01</a></li>
             <li><a href="/movie/2.mp4">EP02</a></li></ul></div>
         </div>
         """#)
@@ -69,12 +76,59 @@ final class AGEAndTemplateSourceTests: XCTestCase {
         XCTAssertEqual(detail.routes.first?.episodes.map(\.rawURL), ["https://mirror.example.org/watch/42/1"])
         let route = try XCTUnwrap(detail.routes.last)
         XCTAssertEqual(route.episodes.map(\.episodeNumber), [1, 2])
-        let direct = try XCTUnwrap(route.episodes.first)
-        XCTAssertTrue(direct.isDirectMedia)
-        let ticket = try await source.resolve(episode: direct, intent: .preview)
-        XCTAssertEqual(ticket.kind, .hls)
+        XCTAssertTrue(detail.routes.allSatisfy(\.isWebShareOnly))
+        XCTAssertTrue(route.episodes.allSatisfy { !$0.isDirectMedia })
+        let first = try XCTUnwrap(route.episodes.first)
+        let ticket = try await source.resolve(episode: first, intent: .preview)
+        XCTAssertEqual(ticket.kind, .webOnly)
+        XCTAssertEqual(ticket.offlineCapability, .webOnly)
+        XCTAssertEqual(ticket.url.path, "/play/42/2/1")
         let calls = await client.calls
-        XCTAssertEqual(calls.count, 1, "A direct episode should not trigger a page fetch")
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    @MainActor
+    func testAGEPublicCardsUpgradeOnlySameHostAndKeepCDNsImageOnly() async throws {
+        let client = FixtureClient(#"""
+        <div class="card"><a href="http://www.agedm.io/detail/20230207"><img src="/blank.gif"
+          data-original="https://gimg2.baidu.com/gimg/poster.jpg" alt="星海"></a>
+          <h5 class="card-title"><a href="http://www.agedm.io/detail/20230207">星海</a></h5></div>
+        <div class="card"><a href="http://www.agedm.io:8080/detail/7">端口</a></div>
+        <div class="card"><a href="http://www.agedm.io.evil.example.org/detail/8">外站</a></div>
+        <div class="card"><a href="https://gimg2.baidu.com/detail/9">图片站</a></div>
+        """#)
+        let disabled = AGESource(client: client)
+        XCTAssertFalse(disabled.descriptor.isEnabled)
+        XCTAssertTrue(disabled.descriptor.capabilities.intersection([.directMedia, .offlineHLS, .offlineMP4]).isEmpty)
+        do {
+            _ = try await disabled.search(query: "星海", cursor: nil)
+            XCTFail("Disabled sources must not send requests")
+        } catch AppError.sourceUnavailable { }
+        let page = try await AGESource(descriptor: enabled, client: client).search(query: "星海", cursor: nil)
+        XCTAssertEqual(page.items.map(\.title), ["星海"])
+        XCTAssertEqual(page.items.first?.reference.detailURL?.absoluteString, "https://www.agedm.io/detail/20230207")
+        XCTAssertEqual(page.items.first?.coverURL?.host, "gimg2.baidu.com")
+        let calls = await client.calls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.policy.allowedHosts, ["www.agedm.io"])
+    }
+
+    @MainActor
+    func testAGEIgnoresModalAndPairsPillsByTarget() async throws {
+        let client = FixtureClient(#"""
+        <h1 class="modal-title">登录 注册</h1><h2 class="video_detail_title">星海</h2>
+        <div class="video_detail_cover"><img data-original="https://gimg4.baidu.com/gimg/42.jpg" src="/placeholder"></div>
+        <ul class="nav nav-pills"><li><button data-bs-toggle="pill" data-bs-target="#x"><span>VIP</span> 西瓜</button></li>
+          <li><button data-bs-toggle="pill" data-bs-target="#ff">非凡</button></li></ul>
+        <div class="tab-pane" id="ff"><a href="/play/42/2/1">第01集</a></div>
+        <div class="tab-pane" id="x"><a href="http://www.agedm.io/play/42/1/1">第01集</a></div>
+        """#)
+        let reference = SourceAnimeReference(sourceID: "age", sourceAnimeID: "42", detailURL: nil)
+        let detail = try await AGESource(descriptor: enabled, client: client).detail(reference: reference)
+        XCTAssertEqual(detail.title, "星海")
+        XCTAssertEqual(detail.coverURL?.host, "gimg4.baidu.com")
+        XCTAssertEqual(detail.routes.map(\.name), ["非凡", "VIP 西瓜"])
+        XCTAssertEqual(detail.routes.last?.episodes.first?.rawURL, "https://www.agedm.io/play/42/1/1")
     }
 
     @MainActor
@@ -83,7 +137,7 @@ final class AGEAndTemplateSourceTests: XCTestCase {
                        FixtureClient(#"<div class="cf-turnstile"></div>"#),
                        FixtureClient("", headers: ["CF-Mitigated": "challenge"])] {
             do {
-                _ = try await AGESource(client: client).search(query: "test", cursor: nil)
+                _ = try await AGESource(descriptor: enabled, client: client).search(query: "test", cursor: nil)
                 XCTFail("Challenge must interrupt search")
             } catch AppError.verificationRequired(let sourceID, let url) {
                 XCTAssertEqual(sourceID, "age")
@@ -92,26 +146,23 @@ final class AGEAndTemplateSourceTests: XCTestCase {
             let calls = await client.calls
             XCTAssertEqual(calls.count, 1)
         }
-        let empty = try await AGESource(client: FixtureClient("<p>未找到相关结果</p>")).search(query: "test", cursor: nil)
+        let empty = try await AGESource(descriptor: enabled, client: FixtureClient("<p>未找到相关结果</p>")).search(query: "test", cursor: nil)
         XCTAssertTrue(empty.items.isEmpty)
     }
 
     @MainActor
-    func testAGEPlayerUsesOnlyStaticAllowedMediaOrVisibleWebPage() async throws {
+    func testAGEPlayerAlwaysOpensTheOriginalPageWithoutProbing() async throws {
         let player = episode(sourceID: "age")
         let client = FixtureClient(#"<video><source src="/stream/movie.mp4"></video>"#)
-        let ticket = try await AGESource(client: client).resolve(episode: player, intent: .preview)
-        XCTAssertEqual(ticket.kind, .mp4)
-        XCTAssertEqual(ticket.url.path, "/stream/movie.mp4")
-        let dynamic = FixtureClient(#"<video src="https://other.example.org/video.mp4"></video><iframe src="/player"></iframe>"#)
-        let web = try await AGESource(client: dynamic).resolve(episode: player, intent: .offlineDownload)
-        XCTAssertEqual(web.kind, .webOnly)
-        XCTAssertEqual(web.offlineCapability, .webOnly)
-        XCTAssertEqual(web.url.path, "/watch/1")
-        do {
-            _ = try await AGESource(client: FixtureClient("", status: 403)).resolve(episode: player, intent: .preview)
-            XCTFail("Do not turn a challenge into a player ticket")
-        } catch AppError.verificationRequired(_, let url) { XCTAssertEqual(url?.path, "/watch/1") }
+        let source = AGESource(descriptor: enabled, client: client)
+        for intent in [MediaIntent.preview, .offlineDownload] {
+            let ticket = try await source.resolve(episode: player, intent: intent)
+            XCTAssertEqual(ticket.kind, .webOnly)
+            XCTAssertEqual(ticket.offlineCapability, .webOnly)
+            XCTAssertEqual(ticket.url.absoluteString, "https://www.agedm.io/watch/1")
+        }
+        let calls = await client.calls
+        XCTAssertTrue(calls.isEmpty)
     }
 
     @MainActor

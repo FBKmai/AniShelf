@@ -267,6 +267,7 @@ final class AnimeDetailViewModel {
                 }
                 descriptor = provider.descriptor
                 response = value
+                watchlist.refreshPoster(for: value.reference, url: value.coverURL)
             } catch {
                 guard isCurrent(id, target) else { return }
                 loadError = (error as? AppError)?.errorDescription ?? "详情加载失败，请重试或切换来源。"

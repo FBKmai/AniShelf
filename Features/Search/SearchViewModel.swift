@@ -58,7 +58,7 @@ final class SearchViewModel {
     func sourceName(_ id: String) -> String {
         guard let name = sourceStatuses.first(where: { $0.sourceID == id })?.displayName,
               !name.isEmpty else { return id }
-        return name.localizedCaseInsensitiveContains(id) ? name : "\(name) · \(id)"
+        return name
     }
 
     func synchronizeQuery(force: Bool = false) {

@@ -134,7 +134,7 @@ actor SourceRegistry: SearchCoordinating {
     func search(query: String, queryID: UUID) async -> AsyncStream<SearchEvent> {
         await refresh()
         guard !Task.isCancelled else { return AsyncStream { $0.finish() } }
-        let search = coordinator ?? SearchCoordinator(providers: ordered, matcher: matcher)
+        let search = coordinator ?? SearchCoordinator(providers: ordered, matcher: matcher, timeout: .seconds(18))
         coordinator = search
         currentQuery = queryID
         return await search.search(query: query, queryID: queryID)

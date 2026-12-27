@@ -420,7 +420,7 @@ struct PlayerScreenView: View {
                 sleepBadge
             }
 
-            if tier != .compact {
+            if tier != .compact && session.player.allowsExternalPlayback {
                 AirPlayRoutePickerView()
                     .frame(width: 36, height: 36)
                     .accessibilityLabel("隔空播放")
@@ -735,7 +735,7 @@ struct PlayerScreenView: View {
 
     private func closePlayer() {
         pendingQueue = nil
-        session.pause()
+        session.stop()
         router.dismissPlayer()
     }
 

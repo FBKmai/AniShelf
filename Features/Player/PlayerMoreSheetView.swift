@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 /// Responsive player settings panel usable in a compact modal sheet, split side panel,
@@ -238,7 +239,7 @@ struct PlayerMoreSheetView: View {
         HStack(spacing: 6) {
             AirPlayRoutePickerView()
                 .frame(width: 28, height: 28)
-            Text("投屏 / 音频")
+            Text(session.player.allowsExternalPlayback ? "投屏 / 音频" : "直连 · 仅音频输出")
                 .font(.subheadline.weight(.medium))
                 .lineLimit(2)
                 .minimumScaleFactor(0.85)

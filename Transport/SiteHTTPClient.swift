@@ -32,13 +32,13 @@ actor SiteHTTPClient: SiteHTTPClientProtocol {
         var retries = 0
         while true {
             try Task.checkCancellation()
-            let delegate = RedirectPolicy(validator: validator, request: original)
+            let delegate = RedirectPolicy(validator: validator, request: original, sameOriginOnly: policy.prefersDirect)
             let outgoing = delegate.preparingCookies(for: original, in: session)
             let delay: TimeInterval
             do {
                 let (data, response): (Data, URLResponse)
-                let sample = outgoing.value(forHTTPHeaderField: "Range") == "bytes=0-31"
-                if let limit = sample ? 32 : policy.maximumResponseBytes, limit > 0 {
+                let sample = policy.maximumResponseBytes == 32 && outgoing.value(forHTTPHeaderField: "Range") == "bytes=0-31"
+                if let limit = policy.maximumResponseBytes, limit > 0 {
                     let bounded = BoundedResponse(delegate: delegate, limit: limit, sample: sample)
                     (data, response) = try await bounded.load(outgoing, in: session)
                 } else {

@@ -3,8 +3,14 @@ import XCTest
 @testable import AniShelf
 
 final class CyfzSourceTests: XCTestCase {
-    private var descriptor: SourceDescriptor {
+    private var enabled: SourceDescriptor {
         var result = CyfzSource.defaultDescriptor
+        result.isEnabled = true
+        return result
+    }
+
+    private var descriptor: SourceDescriptor {
+        var result = enabled
         result.baseURL = URL(string: "https://mirror.example.org/site")!
         result.allowedHosts = ["mirror.example.org", "cdn.example.org"]
         return result
@@ -40,13 +46,13 @@ final class CyfzSourceTests: XCTestCase {
         XCTAssertTrue(components.percentEncodedQuery?.contains("%2B") == true)
         XCTAssertEqual(components.queryItems, [URLQueryItem(name: "mid", value: "1"),
                                                URLQueryItem(name: "wd", value: "星海 +&?#"),
-                                               URLQueryItem(name: "limit", value: "30")])
+                                               URLQueryItem(name: "limit", value: "10")])
         XCTAssertEqual(result.sourceID, "cyfz")
         XCTAssertEqual(result.items.map(\.reference.sourceAnimeID), ["0042", "7"])
         XCTAssertEqual(result.items.map(\.title), ["星海 第二季", "剧场版 星海"])
         XCTAssertEqual(result.items.first?.seasonNumber, 2)
         XCTAssertEqual(result.items.first?.reference.detailURL?.absoluteString,
-                       "https://mirror.example.org/site/index.php/vod/detail/id/0042.html")
+                       "https://mirror.example.org/site/pages/0042.html")
         XCTAssertEqual(result.items.first?.coverURL?.absoluteString, "https://mirror.example.org/images/a.jpg")
         XCTAssertNil(result.items.last?.coverURL)
         XCTAssertEqual(result.totalCount, 2)
@@ -70,7 +76,7 @@ final class CyfzSourceTests: XCTestCase {
         let detail = try await CyfzSource(descriptor: descriptor, client: client).detail(reference: reference)
         let calls = await client.calls
         XCTAssertEqual(calls.first?.request.url?.absoluteString,
-                       "https://mirror.example.org/site/index.php/vod/detail/id/0042.html")
+                       "https://mirror.example.org/site/pages/0042.html")
         XCTAssertEqual(detail.title, "星海 第二季")
         XCTAssertEqual(detail.synopsis, "一段旅程 & 归途")
         XCTAssertEqual(detail.coverURL?.absoluteString, "https://mirror.example.org/poster.jpg")
@@ -84,48 +90,84 @@ final class CyfzSourceTests: XCTestCase {
         XCTAssertNotEqual(first.episodes.first?.id, detail.routes.last?.episodes.first?.id)
     }
 
-    func testPlayerModesPreserveSignedQueriesAndProvideCorrectOfflineCapability() async throws {
-        let encoded = "https%3A%2F%2Fcdn.example.org%2Fv.M3U8%3Fsig%3DA%252FB%2BC"
-        let hls = "https://cdn.example.org/v.M3U8?sig=A%2FB+C"
-        let mp4 = "https://cdn.example.org/movie.mp4"
-        let cases: [(String, String, String, MediaKind, OfflineCapability)] = [
-            ("0", mp4, mp4, .mp4, .directFile),
-            (#""1""#, encoded, hls, .hls, .nativeHLS),
-            ("2", Data(encoded.utf8).base64EncodedString(), hls, .hls, .nativeHLS)
-        ]
-        for (mode, value, expected, kind, offline) in cases {
-            let client = FixtureClient(#"<script>var player_aaaa={"encrypt":\#(mode),"url":"\#(value)"};</script>"#)
-            let source = CyfzSource(descriptor: descriptor, client: client)
-            let ticket = try await source.resolve(episode: episode, intent: .offlineDownload)
-            let calls = await client.calls
-            XCTAssertEqual(calls.first?.request.url?.absoluteString, "https://mirror.example.org/watch/1.html")
-            XCTAssertEqual(ticket.requestPolicy.referer, calls.first?.request.url)
-            XCTAssertEqual(ticket.requestPolicy.allowedHosts, descriptor.allowedHosts)
-            XCTAssertEqual(ticket.kind, kind)
-            XCTAssertEqual(ticket.offlineCapability, offline)
-            XCTAssertEqual(ticket.url.absoluteString, expected)
-            XCTAssertEqual(ticket.episodeRef, episode)
-        }
+    func testAnthologyUsesDocumentOrderAndIgnoresBadgeAndNonPageLinks() async throws {
+        let client = FixtureClient(#"""
+        <h3 class="slide-info-title hide">星海 第三季</h3>
+        <span class="slide-info-remarks">2026</span><div id="height_limit">星际旅途</div>
+        <div class="detail-pic"><img src="data:image/gif;base64,AA" data-src="https://img.qkacg.top/upload/poster.jpg"></div>
+        <div class="anthology-tab"><div class="swiper-wrapper">
+          <a class="swiper-slide"><i></i>&nbsp;次元番B1<span class="badge">2</span></a>
+          <a class="swiper-slide">次元番C1<span class="badge">1</span></a>
+          <a class="swiper-slide">次元番G3<span class="badge">1</span></a>
+        </div></div>
+        <ul class="anthology-list-play"><li><a href="/vodplay/0042-1-1.html">第01集</a>
+          <a href="/vodplay/0042-2-1.html">第02集</a><a href="/video.mp4">广告</a>
+          <a href="https://img.qkacg.top/other">外部链接</a></li></ul>
+        <ul class="anthology-list-play"><li><a href="/vodplay/0042-1-3.html">第01集</a></li></ul>
+        <ul class="anthology-list-play"><li><a href="/vodplay/0042-1-2.html">第01集</a></li></ul>
+        """#)
+        let source = CyfzSource(descriptor: enabled, client: client)
+        let detail = try await source.detail(reference: reference)
+        XCTAssertEqual(detail.title, "星海 第三季")
+        XCTAssertEqual(detail.year, 2026)
+        XCTAssertEqual(detail.synopsis, "星际旅途")
+        XCTAssertEqual(detail.coverURL?.host, "img.qkacg.top")
+        XCTAssertEqual(detail.routes.map(\.name), ["次元番B1", "次元番C1", "次元番G3"])
+        XCTAssertEqual(detail.routes.map { $0.episodes.count }, [2, 1, 1])
+        XCTAssertTrue(detail.routes.allSatisfy(\.isWebShareOnly))
+        let ep = try XCTUnwrap(detail.routes.dropFirst().first?.episodes.first)
+        let ticket = try await source.resolve(episode: ep, intent: .preview)
+        XCTAssertEqual(ticket.url.absoluteString, "https://www.cyfz.org/vodplay/0042-1-3.html")
+        XCTAssertEqual(ticket.kind, .webOnly)
+        XCTAssertEqual(ticket.offlineCapability, .webOnly)
+        XCTAssertEqual(ticket.requestPolicy.allowedHosts, ["www.cyfz.org"])
+        let calls = await client.calls
+        XCTAssertEqual(calls.count, 1, "The browser owns the episode navigation")
     }
 
-    func testInteractiveOrUntrustedPlayerNeverClaimsOfflineSupport() async throws {
-        for html in [
-            #"<iframe src="/interactive"></iframe>"#,
-            #"<script>player_aaaa={"encrypt":0,"url":"https://cdn.example.org/share/video.mp4"}</script>"#,
-            #"<script>player_aaaa={"encrypt":0,"url":"https://outside.example.org/video.mp4"}</script>"#,
-            #"<script>player_aaaa={"encrypt":2,"url":"!invalid!"}</script>"#
-        ] {
-            let source = CyfzSource(descriptor: descriptor, client: FixtureClient(html))
-            let ticket = try await source.resolve(episode: episode, intent: .offlineDownload)
-            XCTAssertEqual(ticket.kind, .webOnly)
-            XCTAssertEqual(ticket.offlineCapability, .webOnly)
-            XCTAssertEqual(ticket.url.absoluteString, "https://mirror.example.org/watch/1.html")
+    func testSuggestImagePermissionsAndDisabledDefault() async throws {
+        let client = FixtureClient(#"""
+        {"code":1,"list":[{"id":7,"name":"星海","pic":"http://p.upyun.com/demo/poster.webp"},
+        {"id":8,"name":"星海二","pic":"https://img.qkacg.top.evil.example.org/x"}]}
+        """#)
+        let disabled = CyfzSource(client: client)
+        XCTAssertFalse(disabled.descriptor.isEnabled)
+        XCTAssertTrue(disabled.descriptor.capabilities.intersection([.directMedia, .offlineHLS, .offlineMP4]).isEmpty)
+        do {
+            _ = try await disabled.search(query: "星海", cursor: nil)
+            XCTFail("Disabled sources must not send requests")
+        } catch AppError.sourceUnavailable { }
+        let source = CyfzSource(descriptor: enabled, client: client)
+        let results = try await source.search(query: "星海", cursor: nil)
+        XCTAssertEqual(results.items.first?.coverURL?.absoluteString, "https://p.upyun.com/demo/poster.webp")
+        XCTAssertNil(results.items.last?.coverURL)
+        XCTAssertNil(CyfzPage.coverURL("https://img.qkacg.top/a.jpg", for: descriptor))
+        let calls = await client.calls
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    func testNoPlayerProbeOrDownloadAndRejectNonPageURLs() async throws {
+        let client = FixtureClient(#"<script>player_aaaa={"encrypt":0,"url":"https://cdn.example.org/video.mp4"}</script>"#)
+        let source = CyfzSource(descriptor: descriptor, client: client)
+        let ticket = try await source.resolve(episode: episode, intent: .offlineDownload)
+        XCTAssertEqual(ticket.kind, .webOnly)
+        XCTAssertEqual(ticket.offlineCapability, .webOnly)
+        XCTAssertEqual(ticket.url.absoluteString, "https://mirror.example.org/watch/1.html")
+        for path in ["https://cdn.example.org/watch/1", "/stream.MP4?q=1", "/index.m3u8"] {
+            let invalid = SourceEpisodeReference(sourceID: "cyfz", sourceAnimeID: "0042", routeID: "a", episodeID: "1",
+                                                 episodeNumber: 1, title: "第1集", rawURL: path, isDirectMedia: false)
+            do {
+                _ = try await source.resolve(episode: invalid, intent: .preview)
+                XCTFail("Only same-origin episode pages are valid")
+            } catch AppError.ruleRejected { }
         }
+        let calls = await client.calls
+        XCTAssertTrue(calls.isEmpty)
     }
 
     func testChallengeReplacesSuggestJSON() async throws {
         let client = FixtureClient(#"<form><input name="verify"><img src="/verify/index.html"></form>"#)
-        let source = CyfzSource(client: client)
+        let source = CyfzSource(descriptor: enabled, client: client)
         do {
             _ = try await source.search(query: "星海", cursor: nil)
             XCTFail("Expected a verification challenge")
@@ -136,16 +178,16 @@ final class CyfzSourceTests: XCTestCase {
         }
     }
 
-    func testChallengeTakesPrecedenceOverPlayerAndHTTPFailure() async throws {
+    func testChallengeTakesPrecedenceOverDetailAndHTTPFailure() async throws {
         let client = FixtureClient(#"""
         <div class="cf-turnstile" data-sitekey="test"></div>
         <script>player_aaaa={"encrypt":0,"url":"https://cdn.example.org/video.mp4"}</script>
         """#, status: 403)
         do {
-            _ = try await CyfzSource(descriptor: descriptor, client: client).resolve(episode: episode, intent: .preview)
+            _ = try await CyfzSource(descriptor: descriptor, client: client).detail(reference: reference)
             XCTFail("Expected a verification challenge")
         } catch let error as AppError {
-            XCTAssertEqual(error, .verificationRequired(sourceID: "cyfz", url: URL(string: "https://mirror.example.org/watch/1.html")))
+            XCTAssertEqual(error, .verificationRequired(sourceID: "cyfz", url: URL(string: "https://mirror.example.org/site/pages/0042.html")))
         }
     }
 

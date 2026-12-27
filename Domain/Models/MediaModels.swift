@@ -35,6 +35,13 @@ struct RequestPolicy: Sendable, Hashable, Codable, Identifiable {
     var id: Self { self }
 }
 
+/// VOD manifests probed on the way to playback. No headers or cookies are retained.
+struct DirectManifest: Sendable, Hashable, Codable {
+    let requestURL: URL
+    let responseURL: URL
+    let data: Data
+}
+
 struct MediaTicket: Sendable, Hashable, Codable, Identifiable {
     let id: UUID
     let episodeRef: SourceEpisodeReference
@@ -44,4 +51,5 @@ struct MediaTicket: Sendable, Hashable, Codable, Identifiable {
     let requestPolicy: RequestPolicy
     let sessionScope: SessionScope?
     let offlineCapability: OfflineCapability
+    var directManifests: [DirectManifest]? = nil
 }

@@ -41,6 +41,7 @@ final class DirectRouteTests: XCTestCase {
                 XCTAssertEqual(ticket.url, url)
                 XCTAssertEqual(ticket.kind, .hls)
                 XCTAssertEqual(ticket.offlineCapability, .nativeHLS)
+                XCTAssertEqual(ticket.directManifests?.count, episode.sourceID == "lzizy" ? 2 : nil)
                 XCTAssertNil(ticket.sessionScope)
                 XCTAssertNil(ticket.requestPolicy.cookieScope)
                 XCTAssertEqual(ticket.requestPolicy.prefersDirect, episode.sourceID == "lzizy")

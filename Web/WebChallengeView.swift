@@ -28,6 +28,8 @@ private struct ChallengeContent: View {
     @Environment(\.dismiss) private var dismiss
     @State private var session: WebSession?
     @State private var logoutObserver: UUID?
+    @State private var zoom: CGFloat = 1
+    @State private var reloadID = UUID()
     @State private var loaded = false
     @State private var syncing = false
     @State private var completed = false
@@ -36,8 +38,27 @@ private struct ChallengeContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(request.sourceName).font(.headline).lineLimit(2)
-                Text(request.reason).font(.subheadline)
+                HStack {
+                    Text(request.sourceName).font(.headline).lineLimit(2)
+                    Spacer(minLength: 4)
+                    Menu {
+                        Button("放大", systemImage: "plus.magnifyingglass") { zoom = min(1.5, zoom + 0.15) }
+                            .disabled(zoom >= 1.5)
+                        Button("缩小", systemImage: "minus.magnifyingglass") { zoom = max(0.55, zoom - 0.15) }
+                            .disabled(zoom <= 0.55)
+                        Button("恢复原始大小", systemImage: "1.magnifyingglass") { zoom = 1 }
+                        Button("重新打开", systemImage: "arrow.clockwise") {
+                            loaded = false
+                            message = nil
+                            reloadID = UUID()
+                        }
+                    } label: {
+                        Label("网页 \(Int((zoom * 100).rounded()))%", systemImage: "textformat.size")
+                            .font(.subheadline)
+                    }
+                    .disabled(syncing)
+                }
+                Text(request.reason).font(.footnote).foregroundStyle(.secondary)
                 if let session, let origin = URL(string: session.scope.origin), let host = origin.host {
                     let port = origin.port.map { ":\($0)" } ?? ""
                     Label("https://\(host)\(port)", systemImage: "lock.fill")
@@ -46,10 +67,11 @@ private struct ChallengeContent: View {
                         .environment(\.layoutDirection, .leftToRight)
                 }
             }
-            .padding()
+            .padding(.horizontal).padding(.vertical, 8)
             Divider()
             if let session {
-                ChallengeBrowser(session: session, url: request.challengeURL, loaded: $loaded, message: $message)
+                ChallengeBrowser(session: session, url: request.challengeURL, zoom: zoom, loaded: $loaded, message: $message)
+                    .id(reloadID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(syncing)
             } else {
@@ -58,14 +80,16 @@ private struct ChallengeContent: View {
             Divider()
             VStack(spacing: 10) {
                 if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
-                Button { confirm() } label: {
-                    Text("我已完成验证").frame(maxWidth: .infinity)
+                HStack(spacing: 16) {
+                    Button("取消") { finish(.failure(.cancelled)) }
+                    Button { confirm() } label: {
+                        Text(syncing ? "同步中…" : "完成并同步").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!loaded || session == nil)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!loaded || session == nil)
-                Button("稍后处理") { finish(.failure(.cancelled)) }
             }
-            .padding()
+            .padding(.horizontal).padding(.vertical, 8)
             .disabled(syncing || completed)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -115,6 +139,7 @@ private struct ChallengeContent: View {
 private struct ChallengeBrowser: UIViewRepresentable {
     let session: WebSession
     let url: URL
+    let zoom: CGFloat
     @Binding var loaded: Bool
     @Binding var message: String?
 
@@ -123,8 +148,12 @@ private struct ChallengeBrowser: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = session.store
+        configuration.defaultWebpagePreferences.preferredContentMode = .mobile
+        configuration.ignoresViewportScaleLimits = true
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
+        view.allowsBackForwardNavigationGestures = true
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         context.coordinator.logoutObserver = session.observeLogout { [weak view] in
             view?.stopLoading()
             view?.isUserInteractionEnabled = false
@@ -134,7 +163,9 @@ private struct ChallengeBrowser: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        if view.pageZoom != zoom { view.pageZoom = zoom }
+    }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         if let id = coordinator.logoutObserver { coordinator.browser.session.removeObserver(id) }
@@ -169,6 +200,12 @@ private struct ChallengeBrowser: UIViewRepresentable {
                     browser.message = "已阻止跨站跳转。"
                     return .cancel
                 }
+                if let http = response.response as? HTTPURLResponse,
+                   [404, 410].contains(http.statusCode) || http.statusCode >= 500 {
+                    browser.loaded = false
+                    browser.message = "网页返回 HTTP \(http.statusCode)，请检查网络或源站地址。"
+                    return .cancel
+                }
             }
             return .allow
         }
@@ -184,11 +221,13 @@ private struct ChallengeBrowser: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            if (error as? URLError)?.code == .cancelled { return }
             browser.loaded = false
             browser.message = "页面加载失败，请稍后重试。"
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            if (error as? URLError)?.code == .cancelled { return }
             browser.loaded = false
             browser.message = "无法打开验证页面，请检查网络。"
         }

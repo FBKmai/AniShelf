@@ -69,6 +69,15 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(matcher.group([item("a", "星空 2023"), item("b", "星空 2024")]).count, 2)
     }
 
+    func testRelevantResultsPromotedWithoutDroppingLooseMatches() {
+        let groups = AnimeMatcher(aliases: [:]).group([
+            item("a", "寿司之神[电影解说]"), item("b", "我的极道寿司店"),
+            item("c", "极道寿司次郎！"), item("d", "極道壽司！"), item("e", "其他")
+        ])
+        let result = SearchCoordinator.ranked(groups, for: "极道寿司")
+        XCTAssertEqual(result.map(\.primaryTitle), ["極道壽司！", "极道寿司次郎！", "我的极道寿司店", "寿司之神[电影解说]", "其他"])
+    }
+
     func testConfidenceAndManualOverrides() {
         let a = item("a", "夜空", alternates: ["星空"])
         let b = item("b", "星空")

@@ -342,6 +342,7 @@ final class SiteAccess: SessionProviding {
     /// Download links have no account ID. Resolve only an unambiguous current origin,
     /// and persist a guest scope before opening WebKit so logout can clean it later.
     func challengeScope(for request: ChallengeRequest) async throws -> SessionScope {
+        guard request.sourceID != LziSource.defaultDescriptor.id else { throw AppError.cancelled }
         try sessions.beginEditing()
         defer { sessions.endEditing() }
         guard let rule = try await sessions.catalog.rules().first(where: { $0.id == request.sourceID }),

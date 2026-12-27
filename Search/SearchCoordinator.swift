@@ -12,6 +12,7 @@ actor SearchCoordinator: SearchCoordinating {
     private var continuation: AsyncStream<SearchEvent>.Continuation?
     private var items: [SourceSearchItem] = []
     private var remaining = 0
+    private var queryKey = ""
 
     init(providers: [any SourceProvider], matcher: any AnimeMatching = AnimeMatcher(),
          cache: SearchCache = SearchCache(), debounce: Duration = .milliseconds(300),
@@ -69,6 +70,7 @@ actor SearchCoordinator: SearchCoordinating {
         }
         remaining = enabled.count
         let normalized = TitleNormalizer.normalizedQuery(query)
+        queryKey = normalized
         await withTaskGroup(of: Void.self) { group in
             for (index, provider) in enabled.enumerated() {
                 if index >= 4 { _ = await group.next() }
@@ -131,6 +133,25 @@ actor SearchCoordinator: SearchCoordinating {
         }
     }
 
+    /// A public catalog can include a full page of loosely related hits. Rank after
+    /// grouping so a match on any edition or alias promotes the whole work. Keep the
+    /// original order within each tier (including the provider's commentary demotion).
+    static func ranked(_ groups: [AggregatedAnimeGroup], for key: String) -> [AggregatedAnimeGroup] {
+        guard !key.isEmpty else { return groups }
+        var tiers = Array(repeating: [AggregatedAnimeGroup](), count: 4)
+        for group in groups {
+            var rank = 3
+            for name in [group.primaryTitle] + group.aliases {
+                let title = TitleNormalizer.normalizedQuery(name)
+                if title == key { rank = 0; break }
+                if title.hasPrefix(key) { rank = 1 }
+                else if title.contains(key) { rank = min(rank, 2) }
+            }
+            tiers[rank].append(group)
+        }
+        return tiers.flatMap { $0 }
+    }
+
     private func receive(_ outcome: Outcome, source: SourceDescriptor, queryID: UUID) {
         guard currentQueryID == queryID, !Task.isCancelled else { return }
         let state: SourceQueryState
@@ -155,7 +176,7 @@ actor SearchCoordinator: SearchCoordinating {
             sourceID: source.id, displayName: source.displayName, state: state,
             resultCount: count, errorMessage: message
         )))
-        continuation?.yield(.groupsUpdated(matcher.group(items)))
+        continuation?.yield(.groupsUpdated(Self.ranked(matcher.group(items), for: queryKey)))
         remaining -= 1
         if remaining == 0 {
             continuation?.yield(.completed(queryID: queryID))

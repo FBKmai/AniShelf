@@ -342,6 +342,10 @@ final class DownloadsViewModel {
     }
 
     func openVerification(for job: DownloadJobSnapshot, router: SceneRouter) async {
+        guard job.sourceID != LziSource.defaultDescriptor.id else {
+            notice = "量子无需登录。请检查 VPN 分流后继续下载。"
+            return
+        }
         guard pending.insert(job.id).inserted else { return }
         defer { pending.remove(job.id) }
         // No URL is carried in a job snapshot. Only use the registered source origin,

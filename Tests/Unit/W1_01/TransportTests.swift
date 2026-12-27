@@ -8,6 +8,7 @@ private final class TransportMock: URLProtocol {
     enum Step: Sendable {
         case http(Int, [String: String] = [:])
         case failure(URLError.Code)
+        case chunks
         case redirect(URL)
     }
 
@@ -56,6 +57,12 @@ private final class TransportMock: URLProtocol {
             var proposed = request
             proposed.url = target
             client.urlProtocol(self, wasRedirectedTo: proposed, redirectResponse: response)
+        case .chunks:
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!
+            client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(self, didLoad: Data(repeating: 0x47, count: 20))
+            client.urlProtocol(self, didLoad: Data(repeating: 0x04, count: 100))
+            client.urlProtocolDidFinishLoading(self)
         case .failure(let code):
             client.urlProtocol(self, didFailWithError: URLError(code))
         case nil:
@@ -92,6 +99,16 @@ final class TransportTests: XCTestCase {
                       cookieScope: scope, timeoutSeconds: 12)
     }
 
+    func testProbeStopsAfter32BytesEvenWhenRangeIsIgnored() async throws {
+        let client = makeClient([.chunks])
+        var probe = policy()
+        probe.maximumResponseBytes = 32
+        var request = URLRequest(url: url)
+        request.setValue("bytes=0-31", forHTTPHeaderField: "Range")
+        let result = try await client.send(request, policy: probe)
+        XCTAssertEqual(result.data, Data(repeating: 0x47, count: 20) + Data(repeating: 0x04, count: 12))
+    }
+
     func testBoundedReadAndSizeRejectionUsingTaskDelegate() async throws {
         let client = makeClient([.http(200), .http(200)])
         var small = policy()
@@ -104,6 +121,19 @@ final class TransportTests: XCTestCase {
             _ = try await client.send(URLRequest(url: url), policy: small)
             XCTFail("Oversized response accepted")
         } catch AppError.sourceUnavailable { }
+    }
+
+    func testDirectSessionRejectsPortChangeBeforeNextRequest() async throws {
+        let target = try XCTUnwrap(URL(string: "https://api.example.org:8443" + url.path))
+        let client = makeClient([.redirect(target), .http(200)])
+        var direct = policy()
+        direct.prefersDirect = true
+        direct.maximumResponseBytes = 4096
+        do {
+            _ = try await client.send(URLRequest(url: url), policy: direct)
+            XCTFail("Followed a change of origin")
+        } catch AppError.ruleRejected { }
+        XCTAssertEqual(TransportMock.requests(at: url).count, 1)
     }
 
     func testExactAllowlistAndHTTPSAuthority() throws {

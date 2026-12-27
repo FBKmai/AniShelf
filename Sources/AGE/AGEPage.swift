@@ -5,7 +5,6 @@ import SwiftSoup
 struct AGEPage {
     private let descriptor: SourceDescriptor
     private let document: Document
-    private let html: String
 
     init(_ response: HTTPResponseDTO, descriptor: SourceDescriptor) throws {
         let invalid = AppError.invalidSourceResponse(sourceID: descriptor.id, detail: "无法解析 AGE 页面。")
@@ -20,7 +19,6 @@ struct AGEPage {
         guard let document = try? SwiftSoup.parse(html) else { throw invalid }
         self.document = document
         self.descriptor = descriptor
-        self.html = html
     }
 
     static func animeID(_ url: URL) -> String? {
@@ -36,7 +34,7 @@ struct AGEPage {
         var seen: Set<String> = []
         for card in cards.prefix(500) {
             guard let anchor = try card.select("a[href*=/detail/], a[href*=/anime/], a[href*=/video/]").first(),
-                  let link = try linkURL(anchor.attr("href")), HostValidator.sameOrigin(link, descriptor.baseURL),
+                  let link = try linkURL(anchor.attr("href")),
                   let id = Self.animeID(link), !seen.contains(id) else { continue }
             let image = try card.select("img").first()
             let heading = try text(card, ".cata_video_title, .cata_video_item_title, .cata_video_item_name, .video_item--title, .title, .card-title, h3, h4, h5")
@@ -66,20 +64,27 @@ struct AGEPage {
     }
 
     func detail(reference: SourceAnimeReference) throws -> SourceAnimeDetail {
-        guard let title = try text(document, "h1, .video_detail_title, .video_detail_info h2, .detail-title, .detail_imform_name, .anime-title") else {
+        // The login modal contains the first h1, before the actual programme title.
+        guard let title = try text(document, ".video_detail_title")
+            ?? text(document, ".video_detail_info h2, .detail-title, .detail_imform_name, .anime-title")
+            ?? text(document, "h1:not(.modal-title)") else {
             throw AppError.invalidSourceResponse(sourceID: descriptor.id, detail: "缺少 AGE 番剧标题。")
         }
         let synopsis = try text(document, ".video_detail_desc, .video_detail_description, .detail_imform_desc, .description, .synopsis, #desc")
         let info = try text(document, ".video_detail_info, .detail_imform_list, .detail-info, .year")
         let meta = SourceMetadataHeuristics.extract(vodName: title, vodRemarks: info)
-        let image = try document.select(".video_detail_cover img, .video_detail_pic img, .detail_imform_img img, .cover img, img.cover, .poster img, meta[property=og:image]").first()
+        let image = try document.select(".video_detail_cover img, .video_detail_pic img, .detail_imform_img img, .cover img, img.cover, .poster img").first()
+        let poster = try cover(image) ?? cover(document.select("meta[property=og:image]").first())
         return SourceAnimeDetail(reference: reference, title: title, alternateTitles: [], synopsis: synopsis,
-                                 coverURL: try cover(image), year: meta.year, seasonNumber: meta.seasonNumber,
+                                 coverURL: poster, year: meta.year, seasonNumber: meta.seasonNumber,
                                  workKind: meta.workKind, routes: try routes(reference))
     }
 
     private func routes(_ reference: SourceAnimeReference) throws -> [AnimeRoute] {
-        var tabs = try document.select(".nav-tabs a, .nav-tabs button, .play-tabs a, .playlist-tabs a, [data-bs-toggle=tab], [data-toggle=tab]")
+        var tabs = try document.select(".nav-pills button, .nav-pills a, [data-bs-toggle=pill]")
+        if tabs.first() == nil {
+            tabs = try document.select(".nav-tabs a, .nav-tabs button, .play-tabs a, .playlist-tabs a, [data-bs-toggle=tab], [data-toggle=tab]")
+        }
         if tabs.first() == nil { tabs = try document.select(".nav-tabs li, .play-tabs li, .playlist-tabs li, .menu0 li, .tabs li") }
         var labels: [String] = []
         var targets: [String: String] = [:]
@@ -105,43 +110,52 @@ struct AGEPage {
             for anchor in try panel.select("a[href]") {
                 let label = try anchor.text()
                 let title = label.isEmpty ? try anchor.attr("title") : label
-                guard !title.isEmpty, let link = try linkURL(anchor.attr("href")), seen.insert(link).inserted else { continue }
+                guard !title.isEmpty, let link = try linkURL(anchor.attr("href")),
+                      !["m3u8", "mp4"].contains(link.pathExtension.lowercased()), seen.insert(link).inserted else { continue }
                 episodes.append(SourceEpisodeReference(
                     sourceID: reference.sourceID, sourceAnimeID: reference.sourceAnimeID, routeID: routeID,
                     episodeID: "\(episodes.count):\(title)", episodeNumber: MacCMSPlaylistParser.episodeNumber(from: title),
-                    title: title, rawURL: link.absoluteString, isDirectMedia: Self.isDirect(link)
+                    title: title, rawURL: link.absoluteString, isDirectMedia: false
                 ))
             }
             guard !episodes.isEmpty else { continue }
             routes.append(AnimeRoute(id: routeID, name: name.isEmpty ? "线路 \(index + 1)" : name,
-                                     subtitleTag: nil, isWebShareOnly: false, episodes: episodes))
+                                     subtitleTag: nil, isWebShareOnly: true, episodes: episodes))
         }
         return routes
-    }
-
-    static func isDirect(_ url: URL) -> Bool {
-        let kind = MacCMSRouteClassifier.classify(url.absoluteString)
-        return kind == .hls || kind == .mp4
-    }
-
-    func staticMedia() throws -> URL? {
-        for element in try document.select("video[src], video source[src]") {
-            if let link = try linkURL(element.attr("src")), Self.isDirect(link) { return link }
-        }
-        if let raw = MacCMSRouteClassifier.playerURL(from: html), let link = linkURL(raw), Self.isDirect(link) { return link }
-        return nil
     }
 
     private func linkURL(_ raw: String) -> URL? {
         let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.hasPrefix("#") else { return nil }
-        return SourceURLBuilder.resolve(path, relativeTo: descriptor.baseURL, allowedHosts: descriptor.allowedHosts)
+        // AGE emits absolute HTTP links on HTTPS pages. Upgrade only the configured
+        // host on the default port, before validation; never send an HTTP request.
+        var candidate = path
+        if path.lowercased().hasPrefix("http://") {
+            guard var parts = URLComponents(string: path, encodingInvalidCharacters: false),
+                  parts.port == nil || parts.port == 80,
+                  parts.host?.lowercased() == descriptor.baseURL.host?.lowercased(),
+                  parts.user == nil, parts.password == nil, !path.contains("\\") else { return nil }
+            parts.scheme = "https"
+            parts.port = nil
+            guard let url = parts.string else { return nil }
+            candidate = url
+        }
+        guard let url = SourceURLBuilder.resolve(candidate, relativeTo: descriptor.baseURL, allowedHosts: descriptor.allowedHosts),
+              HostValidator.sameOrigin(url, descriptor.baseURL) else { return nil }
+        return url
     }
 
     private func cover(_ element: Element?) throws -> URL? {
         guard let element else { return nil }
+        // These hosts are only for images on the original site, never for page navigation.
+        var images = descriptor
+        if HostValidator.sameOrigin(descriptor.baseURL, AGESource.defaultDescriptor.baseURL) {
+            images.allowedHosts.formUnion(["gimg0.baidu.com", "gimg1.baidu.com", "gimg2.baidu.com", "gimg3.baidu.com", "gimg4.baidu.com"])
+        }
         for key in ["data-original", "data-src", "data-echo", "src", "content"] {
-            if let url = try SourceURLBuilder.coverURL(element.attr(key), for: descriptor) { return url }
+            let path = try element.attr(key).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let url = SourceURLBuilder.coverURL(path, for: images), (url.port ?? 443) == 443 { return url }
         }
         return nil
     }

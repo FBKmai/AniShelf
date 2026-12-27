@@ -11,7 +11,7 @@
   "searchEndpoint": {
     "method": "GET",
     "pathOrURL": "/index.php/ajax/suggest",
-    "queryTemplate": {"mid": "1", "wd": "{query}", "limit": "30"},
+    "queryTemplate": {"mid": "1", "wd": "{query}", "limit": "10"},
     "listPath": "list[*]",
     "namePath": "name",
     "sourcePath": "id",

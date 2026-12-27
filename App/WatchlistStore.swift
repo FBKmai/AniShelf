@@ -73,6 +73,16 @@ final class WatchlistStore {
         persist()
     }
 
+    /// Repair a missing or rotated poster when the user opens an existing favorite.
+    /// A metadata refresh is not a user edit: preserve watch status and sort order.
+    func refreshPoster(for reference: SourceAnimeReference, url: URL?) {
+        guard let url = PersistenceMetadata.cover(url),
+              let index = items.firstIndex(where: { $0.id == reference.id }),
+              items[index].coverURL != url else { return }
+        items[index].coverURL = url
+        persist()
+    }
+
     func setStatus(_ status: WatchlistStatus, sourceID: String, sourceAnimeID: String) {
         guard let index = items.firstIndex(where: { $0.sourceID == sourceID && $0.sourceAnimeID == sourceAnimeID }) else {
             return

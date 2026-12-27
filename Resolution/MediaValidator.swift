@@ -19,6 +19,7 @@ struct MediaValidator: Sendable {
         }
 
         let capability: OfflineCapability
+        var manifests: [DirectManifest] = []
         switch ticket.kind {
         case .webOnly, .unsupported:
             // A known player page is not a failed native-media probe.
@@ -28,19 +29,23 @@ struct MediaValidator: Sendable {
             guard Self.isMP4(response.data) else { throw AppError.unsupportedMedia(reason: "Missing MP4 ftyp") }
             capability = OfflineCapabilityEvaluator.evaluate(ticket, response: response)
         case .hls:
-            capability = try await validateHLS(ticket)
+            capability = try await validateHLS(ticket, manifests: &manifests)
         }
         return MediaTicket(id: ticket.id, episodeRef: ticket.episodeRef, kind: ticket.kind, url: ticket.url,
                            expiresAt: ticket.expiresAt, requestPolicy: ticket.requestPolicy,
-                           sessionScope: ticket.sessionScope, offlineCapability: capability)
+                           sessionScope: ticket.sessionScope, offlineCapability: capability,
+                           directManifests: manifests.isEmpty ? nil : manifests)
     }
 
-    private func validateHLS(_ ticket: MediaTicket) async throws -> OfflineCapability {
+    private func validateHLS(_ ticket: MediaTicket, manifests: inout [DirectManifest]) async throws -> OfflineCapability {
         var response = try await probe(ticket.url, ticket: ticket)
+        let root = response
+        var mediaURL = ticket.url
         var inspection = try inspect(response)
         if let variant = inspection.preferredVariantURL {
             // A session key on the master applies even when the child contains no key tag.
             if inspection.encryption != .none { return .unsupported }
+            mediaURL = variant
             response = try await probe(variant, ticket: ticket)
             inspection = try inspect(response)
         }
@@ -49,6 +54,12 @@ struct MediaValidator: Sendable {
         }
         // Do not fetch keys, or mistake encrypted payloads for corrupt plaintext.
         guard inspection.encryption == .none, !inspection.isLive else { return .unsupported }
+        if ticket.requestPolicy.prefersDirect {
+            if mediaURL != ticket.url {
+                manifests.append(DirectManifest(requestURL: ticket.url, responseURL: root.url, data: root.data))
+            }
+            manifests.append(DirectManifest(requestURL: mediaURL, responseURL: response.url, data: response.data))
+        }
         let sample = try await probe(segment, ticket: ticket, range: true)
         let box = Self.boxType(sample.data)
         let isFragment = Self.isMP4(sample.data) || box == "styp" || box == "moof"
@@ -75,9 +86,12 @@ struct MediaValidator: Sendable {
     private func probe(_ url: URL, ticket: MediaTicket, range: Bool = false) async throws -> HTTPResponseDTO {
         try Task.checkCancellation()
         var policy = ticket.requestPolicy
-        if !range { policy.maximumResponseBytes = 2_097_152 }
+        policy.maximumResponseBytes = range ? 32 : 2_097_152
         let hosts = HostValidator(allowedHosts: policy.allowedHosts)
         try hosts.validate(url)
+        if policy.prefersDirect, !HostValidator.sameOrigin(url, ticket.url) {
+            throw AppError.ruleRejected(reason: "直连资源不可跨域")
+        }
         var request = URLRequest(url: url, timeoutInterval: policy.timeoutSeconds)
         request.httpMethod = "GET"
         if range { request.setValue("bytes=0-31", forHTTPHeaderField: "Range") }

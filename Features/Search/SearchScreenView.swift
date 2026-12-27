@@ -26,6 +26,12 @@ struct SearchScreenView: View {
                             FlowLayout(spacing: 6) {
                                 ForEach(model.sourceStatuses) { SourceStatusChip(status: $0) }
                             }
+                            ForEach(model.sourceStatuses.filter { $0.state == .failed }) { status in
+                                if let reason = status.errorMessage {
+                                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                         }
                         Picker("结果视图", selection: $model.viewMode) {
                             Text(compact ? "按番剧" : "按番剧聚合").tag(SearchViewModel.ViewMode.aggregated)
@@ -153,7 +159,7 @@ struct SearchScreenView: View {
                                    description: Text("点按刷新按钮重新查询所有源站。"))
         } else if model.sourceStatuses.contains(where: { $0.state != .notFound }) {
             ContentUnavailableView("暂无可用结果", systemImage: "exclamationmark.bubble",
-                                   description: Text("请查看上方源站状态，处理登录或验证后重试。"))
+                                   description: Text("请查看上方源站状态，稍后刷新或切换来源。"))
         } else if !model.sourceStatuses.isEmpty {
             ContentUnavailableView("没有匹配的番剧", systemImage: "magnifyingglass",
                                    description: Text("试试其他译名或更短的关键词。"))

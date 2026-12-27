@@ -6,10 +6,12 @@ final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
     private enum State: Sendable { case original, crossedOrigin, rejected }
     private let state = Mutex(State.original)
     private let validator: HostValidator
+    private let sameOriginOnly: Bool
     private let useCookieJar: Bool
     private let explicitCookie: Bool
 
-    init(validator: HostValidator, request: URLRequest) {
+    init(validator: HostValidator, request: URLRequest, sameOriginOnly: Bool = false) {
+        self.sameOriginOnly = sameOriginOnly
         self.validator = validator
         useCookieJar = request.httpShouldHandleCookies
         explicitCookie = request.value(forHTTPHeaderField: "Cookie") != nil
@@ -31,6 +33,10 @@ final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
             return nil
         }
         let crossing = !HostValidator.sameOrigin(source, destination)
+        if crossing && sameOriginOnly {
+            state.withLock { $0 = .rejected }
+            return nil
+        }
         // A 307/308 must not replay a login form or a streamed body at another origin.
         if crossing && (!(request.httpMethod == "GET" || request.httpMethod == "HEAD") ||
                         request.httpBody != nil || request.httpBodyStream != nil) {

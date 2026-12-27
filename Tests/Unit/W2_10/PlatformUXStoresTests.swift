@@ -168,6 +168,12 @@ final class PlatformUXStoresTests: XCTestCase {
         store.upsert(queryItem)
         XCTAssertNil(store.item(sourceID: "lzizy", sourceAnimeID: "102")?.coverURL)
 
+        let updated = store.items.map(\.updatedAt)
+        store.refreshPoster(for: queryItem.reference, url: safeCover)
+        store.refreshPoster(for: queryItem.reference, url: queryCover)
+        XCTAssertEqual(store.item(sourceID: "lzizy", sourceAnimeID: "102")?.coverURL, safeCover)
+        XCTAssertEqual(store.items.map(\.updatedAt), updated)
+
         let rejected = WatchlistItem(
             canonicalID: "canon-bad",
             sourceID: "lzizy",
