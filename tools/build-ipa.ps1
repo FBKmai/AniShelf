@@ -1,4 +1,4 @@
-# Run only after pushing the desired commit to the current private branch.
+# Run only after pushing the desired commit to the current branch.
 # This never pushes, changes visibility, changes budgets or requests signing secrets.
 [CmdletBinding()]
 param(
@@ -8,9 +8,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
-    $repo = gh repo view --json nameWithOwner,isPrivate | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or !$repo.isPrivate -or $repo.nameWithOwner -ne 'FBKmai/AniShelf') {
-        throw 'Expected the private FBKmai/AniShelf repository. Check gh authentication and git origin.'
+    $repo = gh repo view --json nameWithOwner,visibility | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $repo.nameWithOwner -ne 'FBKmai/AniShelf') {
+        throw 'Expected the FBKmai/AniShelf repository. Check gh authentication and git origin.'
     }
     $branch = git branch --show-current
     if (!$branch -or $LASTEXITCODE -ne 0) { throw 'Check out a branch first.' }
@@ -19,7 +19,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $commit -ne $remote) { throw 'Push the local branch before starting a build.' }
     git diff --quiet HEAD --
     if ($LASTEXITCODE -ne 0) { throw 'There are uncommitted changes to tracked files.' }
-    Write-Host "Private build: $branch @ $commit ($Channel)"
+    Write-Host "$($repo.visibility) build: $branch @ $commit ($Channel)"
     if ($CheckOnly) { return }
     $url = gh workflow run ios.yml --ref $branch -f "channel=$Channel"
     if ($LASTEXITCODE -ne 0 -or "$url" -notmatch '/actions/runs/(\d+)') {

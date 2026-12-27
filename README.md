@@ -49,7 +49,7 @@ python3 -I -B tools/check.py --channel Duo \
 
 ## GitHub Actions
 
-在装有 `gh` 的 Windows 上，提交并推送后可运行 `./tools/build-ipa.ps1 -Channel Duo`。脚本先比对当前分支和私有仓库的提交，再手动触发 `ios.yml`、等待结果，成功后下载到 `artifacts/<渠道>/build-<运行号>/` 并复验 SHA-256。可选 `-Channel Both` 构建两个渠道，或加 `-CheckOnly` 仅检查环境而不触发构建。若 GitHub 因计费限制拒绝启动，需先由账户持有人处理后再运行。脚本不会更改计费或签名配置。
+在装有 `gh` 的 Windows 上，提交并推送后可运行 `./tools/build-ipa.ps1 -Channel Duo`。脚本先比对当前分支和 FBKmai/AniShelf 远端的提交，再手动触发 `ios.yml`、等待结果，成功后下载到 `artifacts/<渠道>/build-<运行号>/` 并复验 SHA-256。可选 `-Channel Both` 构建两个渠道，或加 `-CheckOnly` 仅检查环境而不触发构建。若 GitHub 因计费限制拒绝启动，需先由账户持有人处理后再运行。公开仓库的标准 GitHub 托管运行器不扣私有仓库的分钟数；大型运行器仍可能产生费用。脚本不会更改仓库可见性、计费或签名配置。
 
 - `ios.yml`：推送 main 默认构建 Compat（变量 `IOS_PUSH_DUO=true` 时同时构建 Duo），手动可选单渠道，PR 只在托管 Compat 运行。Duo 需要预置标签为 `xcode-27` 的隔离 macOS runner，当前选中的 Xcode 和 iPhoneOS SDK 均 ≥ 27.1，并有 ≥ 27.1 的 iPhone 模拟器（优先 Duo）。Compat 使用 `macos-26`，需要 Xcode ≥ 16、SDK 和模拟器 ≥ 18。两个渠道均需 Python 3.9+ 和 Homebrew。工作流不会自动把 Duo 降级成 Compat。
 - 验证顺序为静态检查、Python 单测、生成工程、模拟器 XCTest、真机 arm64 Release、内置 plist 与 IPA 结构检查、生成并复验 SHA-256。下载 Artifact 解压后可执行 `shasum -a 256 -c AniShelf-Duo-Unsigned.ipa.sha256`。未签名包不能直接安装。
