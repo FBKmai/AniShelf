@@ -127,7 +127,10 @@ extension AniShelfUITestBase {
 
     private func queryState(_ field: XCUIElement) -> String {
         guard field.exists else { return "搜索框不存在" }
-        return "value=\(String(describing: field.value)), isHittable=\(field.isHittable)"
+        let keyboard = app.keyboards.firstMatch
+        let keyboardFrame = keyboard.exists ? keyboard.frame : .zero
+        return "value=\(String(describing: field.value)), isHittable=\(field.isHittable), "
+            + "field=\(field.frame), keyboard=\(keyboardFrame), window=\(app.frame)"
     }
 
     func assertQuery(_ query: String, file: StaticString = #filePath, line: UInt = #line) {

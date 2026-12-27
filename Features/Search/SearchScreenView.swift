@@ -6,6 +6,7 @@ struct SearchScreenView: View {
     @Bindable var model: SearchViewModel
     @Environment(\.duoLayoutMetrics) private var metrics
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var narrowPane = false
     @FocusState private var editing: Bool
 
     init(model: SearchViewModel) {
@@ -13,55 +14,57 @@ struct SearchScreenView: View {
     }
 
     var body: some View {
-        GeometryReader { pane in
-            let compact = pane.size.width < 340 || typeSize.isAccessibilitySize
-            let inset: CGFloat = compact ? 12 : 16
-            VStack(spacing: 0) {
-                queryBar(compact: compact).padding(.horizontal, inset).padding(.vertical, 8)
-                Divider()
-                // In a shallow fold or above the keyboard, only the query stays pinned.
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if !model.sourceStatuses.isEmpty {
-                            FlowLayout(spacing: 6) {
-                                ForEach(model.sourceStatuses) { SourceStatusChip(status: $0) }
-                            }
-                            ForEach(model.sourceStatuses.filter { $0.state == .failed }) { status in
-                                if let reason = status.errorMessage {
-                                    Text(reason).font(.footnote).foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
+        let compact = narrowPane || typeSize.isAccessibilitySize
+        let inset: CGFloat = compact ? 12 : 16
+        VStack(spacing: 0) {
+            queryBar(compact: compact)
+                .padding(.horizontal, inset)
+                .padding(.vertical, 8)
+                .layoutPriority(1)
+            Divider()
+            // In a shallow fold or above the keyboard, only the query stays pinned.
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if !model.sourceStatuses.isEmpty {
+                        FlowLayout(spacing: 6) {
+                            ForEach(model.sourceStatuses) { SourceStatusChip(status: $0) }
+                        }
+                        ForEach(model.sourceStatuses.filter { $0.state == .failed }) { status in
+                            if let reason = status.errorMessage {
+                                Text(reason).font(.footnote).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        Picker("结果视图", selection: $model.viewMode) {
-                            Text(compact ? "按番剧" : "按番剧聚合").tag(SearchViewModel.ViewMode.aggregated)
-                            Text(compact ? "按源站" : "按源站平铺").tag(SearchViewModel.ViewMode.bySource)
-                        }
-                        .pickerStyle(.segmented)
-                        if model.groups.isEmpty {
-                            emptyState.frame(maxWidth: .infinity).padding(.top, 12)
-                        } else {
-                            switch model.viewMode {
-                            case .aggregated:
-                                ForEach(model.groups) { group in
-                                    result(group, match: nil, compact: compact)
-                                }
-                            case .bySource:
-                                ForEach(sections) { section in
-                                    Text(model.sourceName(section.id)).font(.headline).padding(.top, 6)
-                                    ForEach(section.hits) { hit in
-                                        result(hit.group, match: hit.match, compact: compact)
-                                    }
+                    }
+                    Picker("结果视图", selection: $model.viewMode) {
+                        Text(compact ? "按番剧" : "按番剧聚合").tag(SearchViewModel.ViewMode.aggregated)
+                        Text(compact ? "按源站" : "按源站平铺").tag(SearchViewModel.ViewMode.bySource)
+                    }
+                    .pickerStyle(.segmented)
+                    if model.groups.isEmpty {
+                        emptyState.frame(maxWidth: .infinity).padding(.top, 12)
+                    } else {
+                        switch model.viewMode {
+                        case .aggregated:
+                            ForEach(model.groups) { group in
+                                result(group, match: nil, compact: compact)
+                            }
+                        case .bySource:
+                            ForEach(sections) { section in
+                                Text(model.sourceName(section.id)).font(.headline).padding(.top, 6)
+                                ForEach(section.hits) { hit in
+                                    result(hit.group, match: hit.match, compact: compact)
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, inset)
-                    .padding(.vertical, 12)
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .padding(.horizontal, inset)
+                .padding(.vertical, 12)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 340 } action: { narrowPane = $0 }
         .navigationTitle("搜索")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: model.router.searchQuery, initial: true) { _, _ in model.synchronizeQuery() }

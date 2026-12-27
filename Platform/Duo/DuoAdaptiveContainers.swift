@@ -15,14 +15,14 @@ struct DuoGeometryReaderView<Content: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            // Only count overlap inside this reader. Immersive video handles occlusions
-            // on its controls instead of shrinking the video surface.
+            // SwiftUI already applies the tab, navigation and keyboard safe areas.
+            // Pane padding reserves only local hardware obstructions; adding the
+            // keyboard inset again can push the search field behind the navigation bar.
             let occlusions = DuoDivisionReader.readOcclusions(from: proxy)
             let resolved = DuoLayoutPolicy.resolve(
                 size: proxy.size,
                 isRegularWidth: horizontalSizeClass == .regular,
                 division: DuoDivisionReader.read(from: proxy),
-                safeAreaInsets: avoidsObstructions ? proxy.safeAreaInsets : EdgeInsets(),
                 layoutDirection: layoutDirection,
                 occlusionInsets: avoidsObstructions
                     ? DuoDivisionReader.occlusionInsets(for: occlusions, in: proxy.size, layoutDirection: layoutDirection)
